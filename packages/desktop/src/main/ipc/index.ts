@@ -22,6 +22,8 @@ import { registerProxyIpcHandlers } from './proxy';
 import { registerChampionIpcHandlers } from './champion';
 import { registerClientSettingsIpcHandlers } from './client-settings';
 import { registerAramMayhemIpcHandlers } from './aram-mayhem';
+import { registerTftHandlers } from './tft';
+import { registerTftAccountHandlers } from './tft-account';
 
 /**
  * 注册所有 IPC 处理器
@@ -51,6 +53,8 @@ export function registerAllIpcHandlers(): void {
   // 第三方数据爬取
   registerScraperIpcHandlers();
   registerAramMayhemIpcHandlers();
+  registerTftHandlers();
+  registerTftAccountHandlers();
 
   // 窗口管理
   registerWindowIpcHandlers();

@@ -202,7 +202,7 @@ async function gameNavigationFixture(getGameflowState = async () => ({ phase: 'C
   const { createRouter, createMemoryHistory } = scopedRequire('vue-router');
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [['/', 'Home'], ['/draft-assistant', 'DraftAssistant'], ['/live-game', 'LiveGame'], ['/mayhem-augments', 'MayhemAugments']]
+    routes: [['/', 'Home'], ['/draft-assistant', 'DraftAssistant'], ['/live-game', 'LiveGame'], ['/mayhem-augments', 'MayhemAugments'], ['/tft/builder', 'TftBuilder']]
       .map(([path, name]) => ({ path, name, component: {} })),
   });
   await router.push('/');
@@ -220,10 +220,10 @@ async function gameNavigationFixture(getGameflowState = async () => ({ phase: 'C
     'vue-router': { useRouter: () => router },
     '@/stores/app': { useAppStore: () => store },
   });
-  useGameNotification();
+  const { tftPhase } = useGameNotification();
   mounted.forEach((fn) => fn());
   const flush = () => new Promise((resolve) => setImmediate(resolve));
-  return { router, store, listeners, flush, dispose: () => unmounted.forEach((fn) => fn()) };
+  return { router, store, tftPhase, listeners, flush, dispose: () => unmounted.forEach((fn) => fn()) };
 }
 
 test('Mayhem stays on the draft assistant and opens live analysis at game start', async () => {
@@ -250,6 +250,27 @@ test('a late gameflow snapshot cannot navigate after a newer phase event', async
   resolveState({ phase: 'ChampSelect', queueId: 2400 });
   await f.flush();
   assert.equal(f.router.currentRoute.value.name, 'Home');
+  f.dispose();
+});
+
+test('云顶开局不跳转峡谷分析，手动打开的模拟器也不被选人阶段打断', async () => {
+  const f = await gameNavigationFixture(async () => ({ phase: 'InProgress', queueId: 1100, isTft: true }));
+  await f.flush();
+  assert.equal(f.router.currentRoute.value.name, 'Home');
+  assert.equal(f.store.gamePhase, 'None');
+  assert.equal(f.tftPhase.value, 'InProgress');
+  f.listeners.onGamePhaseChange('GameStart', true);
+  await f.flush();
+  assert.equal(f.router.currentRoute.value.name, 'Home');
+  assert.equal(f.store.gamePhase, 'None');
+  assert.equal(f.tftPhase.value, 'GameStart');
+  f.listeners.onConnectionChange('disconnected');
+  assert.equal(f.tftPhase.value, 'None');
+  await f.router.push('/tft/builder');
+  f.listeners.onGamePhaseChange('ChampSelect', false);
+  await f.flush();
+  assert.equal(f.router.currentRoute.value.name, 'TftBuilder');
+  assert.equal(f.store.gamePhase, 'ChampSelect');
   f.dispose();
 });
 

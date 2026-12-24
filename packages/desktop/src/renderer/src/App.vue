@@ -17,13 +17,31 @@
                 <div class="sidebar-logo" @click="appStore.toggleSidebar">
                   <img class="brand-mascot" :src="poroIcon" alt="魄罗助手" />
                   <transition name="fade">
-                    <span v-if="!appStore.sidebarCollapsed" class="logo-text">LOL 助手</span>
+                    <span v-if="!appStore.sidebarCollapsed" class="logo-text">{{
+                      inTft ? '云顶助手' : 'LOL 助手'
+                    }}</span>
                   </transition>
                 </div>
               </div>
 
-              <!-- Search Box -->
-              <div v-if="!appStore.sidebarCollapsed" class="sidebar-search">
+              <div
+                v-if="currentRoute !== '/welcome'"
+                class="games"
+                role="group"
+                aria-label="切换游戏"
+              >
+                <button
+                  v-for="game in games"
+                  :key="game.id"
+                  type="button"
+                  :title="game.name"
+                  :aria-pressed="game.tft === inTft"
+                  @click="switchGame(game.tft)"
+                >
+                  {{ appStore.sidebarCollapsed ? game.id : game.name }}
+                </button>
+              </div>
+              <div v-if="!inTft && !appStore.sidebarCollapsed" class="sidebar-search">
                 <div
                   class="search-wrapper"
                   :class="{ focused: searchFocused, loading: searchLoading }"
@@ -66,7 +84,7 @@
                 </div>
                 <div v-if="searchError" class="search-error">{{ searchError }}</div>
               </div>
-              <div v-else class="sidebar-search-collapsed">
+              <div v-else-if="!inTft" class="sidebar-search-collapsed">
                 <div class="nav-item" title="搜索召唤师" @click="expandAndFocusSearch">
                   <span class="nav-icon">
                     <svg
@@ -111,10 +129,12 @@
                 <div
                   class="nav-item"
                   :class="{ active: currentRoute === '/settings' }"
-                  title="设置"
+                  :title="
+                    appStore.updateAvailable ? `设置 · 有新版本 v${appStore.updateVersion}` : '设置'
+                  "
                   @click="router.push('/settings')"
                 >
-                  <span class="nav-icon">
+                  <span class="nav-icon settings-icon">
                     <svg
                       width="18"
                       height="18"
@@ -130,6 +150,12 @@
                         d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
                       />
                     </svg>
+                    <span
+                      v-if="appStore.updateAvailable"
+                      class="update-dot"
+                      role="img"
+                      aria-label="有可用更新"
+                    />
                   </span>
                   <transition name="fade">
                     <span v-if="!appStore.sidebarCollapsed" class="nav-label">设置</span>
@@ -140,11 +166,17 @@
 
             <!-- Main Content -->
             <main class="main-area">
-              <div class="content-wrapper">
+              <div ref="content" class="content-wrapper">
                 <router-view v-slot="{ Component }">
                   <component
                     :is="Component"
-                    :key="recommendationPage ? appStore.championDataSource : undefined"
+                    :key="
+                      route.path.startsWith('/tft/')
+                        ? route.path
+                        : recommendationPage
+                          ? appStore.championDataSource
+                          : undefined
+                    "
                   />
                 </router-view>
               </div>
@@ -173,7 +205,7 @@
                   >
                     更新就绪，点击安装
                   </span>
-                  <span v-if="appStore.gamePhase !== 'None'" class="status-phase">
+                  <span v-if="gamePhaseLabel" class="status-phase">
                     {{ gamePhaseLabel }}
                   </span>
                 </div>
@@ -187,7 +219,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, nextTick, onMounted, onUnmounted } from 'vue';
+import { computed, ref, nextTick, onMounted, onUnmounted, watch } from 'vue';
+import { tftMenu } from '@/router';
 import { useRoute, useRouter } from 'vue-router';
 import {
   NConfigProvider,
@@ -212,11 +245,36 @@ const route = useRoute();
 const router = useRouter();
 
 useLCU();
-useGameNotification();
+const { tftPhase } = useGameNotification();
 
 let unsubUpdateStatus: (() => void) | null = null;
 
 const currentRoute = computed(() => route.path);
+const content = ref<HTMLElement>();
+const games = [
+  { id: 'LOL', name: '英雄联盟', tft: false },
+  { id: 'TFT', name: '云顶之弈', tft: true },
+];
+const inTft = ref(false);
+let lastTft = '/tft/comps';
+let lastLol = '/';
+watch(
+  currentRoute,
+  (path) => {
+    content.value?.scrollTo(0, 0);
+    if (path === '/settings' || path === '/welcome') return;
+    inTft.value = path.startsWith('/tft/');
+    if (inTft.value) lastTft = path;
+    else lastLol = route.fullPath;
+  },
+  { immediate: true },
+);
+
+function switchGame(tft: boolean) {
+  if (tft !== inTft.value || currentRoute.value === '/settings') {
+    void router.push(tft ? lastTft : lastLol);
+  }
+}
 const recommendationPage = computed(() =>
   ['/rune-builder', '/draft-assistant', '/live-game', '/champion-ranking'].includes(route.path),
 );
@@ -252,6 +310,7 @@ async function handleSearch() {
       ? await window.electronAPI.getSummonerById(query)
       : await window.electronAPI.searchSummoner(query);
 
+    if (inTft.value) return;
     if (summoner && summoner.puuid) {
       searchQuery.value = '';
       router.push({ path: '/', query: { puuid: summoner.puuid } });
@@ -274,6 +333,12 @@ function expandAndFocusSearch() {
 
 // Menu items with inline SVG icons
 const menuItems = computed(() => {
+  if (inTft.value)
+    return tftMenu.map((item) => ({
+      ...item,
+      badge: undefined,
+      icon: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${item.icon}"/></svg>`,
+    }));
   const isInGame = appStore.gamePhase === 'InProgress' || appStore.gamePhase === 'GameStart';
   const isInChampSelect = appStore.gamePhase === 'ChampSelect';
 
@@ -353,6 +418,7 @@ const gamePhaseLabel = computed(() => {
     EndOfGame: '对局结束',
     Reconnect: '重新连接',
   };
+  if (tftPhase.value !== 'None') return '云顶之弈 · ' + (map[tftPhase.value] ?? '已连接');
   return map[appStore.gamePhase] ?? '';
 });
 
@@ -512,6 +578,36 @@ onUnmounted(() => {
   letter-spacing: -0.3px;
 }
 
+.games {
+  display: flex;
+  gap: 3px;
+  padding: 4px;
+  margin: 0 9px 12px;
+  background: var(--color-bg-tertiary);
+  border-radius: 12px;
+}
+.collapsed .games {
+  flex-direction: column;
+}
+.games button {
+  flex: 1;
+  min-height: 30px;
+  white-space: nowrap;
+  font-weight: 650;
+  border: none;
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+  background: transparent;
+  border-radius: 9px;
+}
+.games button:hover {
+  background: var(--color-bg-hover);
+}
+.games button[aria-pressed='true'] {
+  background: var(--color-filter-active);
+  color: var(--color-filter-on-active);
+  box-shadow: var(--shadow-sm);
+}
 /* Search */
 .sidebar-search {
   padding: 0 var(--space-2) var(--space-2);
@@ -593,6 +689,7 @@ onUnmounted(() => {
 }
 
 .nav-item {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: var(--space-3);
@@ -630,6 +727,22 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+}
+
+.settings-icon {
+  position: relative;
+}
+
+.update-dot {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-error);
+  box-shadow: 0 0 0 1.5px var(--color-bg-primary);
+  pointer-events: none;
 }
 
 .nav-label {

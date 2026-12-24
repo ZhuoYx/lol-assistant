@@ -5,7 +5,7 @@
  * 所有事件监听器均返回 unsubscribe 函数，防止内存泄漏
  */
 import { contextBridge, ipcRenderer } from 'electron';
-import type { ChatAvailability } from '@lol-assistant/shared';
+import type { ChatAvailability, TftSource, TftSection } from '@lol-assistant/shared';
 
 /**
  * 创建安全的事件监听器，返回 unsubscribe 函数
@@ -22,6 +22,16 @@ function createEventListener<T>(channel: string, callback: (data: T) => void): (
 }
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  tft: {
+    openGuide: () => ipcRenderer.invoke('tft:guide'),
+    getAccount: () => ipcRenderer.invoke('tft:getAccount'),
+    getCatalog: (refresh = false) => ipcRenderer.invoke('tft:catalog', refresh),
+    getPage: (source: TftSource, section: TftSection, refresh = false) =>
+      ipcRenderer.invoke('tft:page', source, section, refresh),
+    getDetail: (source: TftSource, id: string) => ipcRenderer.invoke('tft:detail', source, id),
+    openSource: (source: TftSource, section: TftSection) =>
+      ipcRenderer.invoke('tft:open', source, section),
+  },
   // ─── LCU 连接 ──────────────────────────────────────────
   lcuConnect: () => ipcRenderer.invoke('lcu:connect'),
   lcuDisconnect: () => ipcRenderer.invoke('lcu:disconnect'),
@@ -113,8 +123,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   revealExportedLog: () => ipcRenderer.invoke('log:revealExport'),
 
   // ─── 通知事件（主进程 -> 渲染进程） ─────────────────────
-  onGamePhaseChange: (callback: (phase: string) => void) => {
-    return createEventListener('game:phase-change', callback);
+  onGamePhaseChange: (callback: (phase: string, isTft: boolean) => void) => {
+    return createEventListener<{ phase: string; isTft: boolean }>(
+      'game:phase-change',
+      ({ phase, isTft }) => callback(phase, isTft),
+    );
   },
   onMatchEnded: (callback: () => void) => {
     return createEventListener('game:match-ended', callback);

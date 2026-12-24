@@ -1,5 +1,5 @@
 import type { ObjectDirective } from 'vue';
-import { isMayhemItemIconUrl } from '@lol-assistant/shared';
+import { isMayhemItemIconUrl, isTftIconUrl } from '@lol-assistant/shared';
 
 const requests = new Map<string, Promise<string>>();
 const pending = new WeakMap<HTMLImageElement, object>();
@@ -10,7 +10,8 @@ export function cachedImageSource(src: string): Promise<string> {
     !/^https:\/\/(raw\.communitydragon\.org|ddragon\.leagueoflegends\.com|arammayhem\.com)\//.test(
       src,
     ) &&
-    !isMayhemItemIconUrl(src)
+    !isMayhemItemIconUrl(src) &&
+    !isTftIconUrl(src)
   ) {
     return Promise.resolve(src);
   }

@@ -13,6 +13,24 @@ declare global {
 }
 
 interface ElectronAPI {
+  tft: {
+    openGuide(): Promise<void>;
+    getAccount(): Promise<import('@lol-assistant/shared').TftAccount>;
+    getCatalog(refresh?: boolean): Promise<import('@lol-assistant/shared').TftCatalog>;
+    getPage(
+      source: import('@lol-assistant/shared').TftSource,
+      section: import('@lol-assistant/shared').TftSection,
+      refresh?: boolean,
+    ): Promise<import('@lol-assistant/shared').TftPage>;
+    getDetail(
+      source: import('@lol-assistant/shared').TftSource,
+      id: string,
+    ): Promise<import('@lol-assistant/shared').TftComposition>;
+    openSource(
+      source: import('@lol-assistant/shared').TftSource,
+      section: import('@lol-assistant/shared').TftSection,
+    ): Promise<void>;
+  };
   // LCU 连接
   lcuConnect: () => Promise<void>;
   lcuDisconnect: () => Promise<void>;
@@ -43,6 +61,7 @@ interface ElectronAPI {
   // WebSocket 事件
   lcuSubscribe: (uri: string) => void;
   getGameflowState: () => Promise<{
+    isTft: boolean;
     phase: import('@lol-assistant/shared').GamePhase;
     queueId: number;
   } | null>;
@@ -112,7 +131,7 @@ interface ElectronAPI {
   revealExportedLog: () => Promise<boolean>;
 
   // 游戏阶段变化
-  onGamePhaseChange: (callback: (phase: string) => void) => () => void;
+  onGamePhaseChange: (callback: (phase: string, isTft: boolean) => void) => () => void;
   onMatchEnded: (callback: () => void) => () => void;
 
   // 静态资源

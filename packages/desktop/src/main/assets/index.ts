@@ -22,6 +22,7 @@ import {
   extractMajorVersion,
   getAssetCacheKey,
   isMayhemItemIconUrl,
+  isTftIconUrl,
 } from '@lol-assistant/shared';
 
 /** 资源缓存目录 */
@@ -110,7 +111,9 @@ export class AssetCacheManager {
     // The URL includes patch and origin. An ID alone can reuse an obsolete icon.
     assetType = assetType.replace(/[^a-zA-Z0-9_-]/g, '_');
     const version =
-      new URL(remoteUrl).hostname === 'arammayhem.com' || isMayhemItemIconUrl(remoteUrl)
+      new URL(remoteUrl).hostname === 'arammayhem.com' ||
+      isMayhemItemIconUrl(remoteUrl) ||
+      isTftIconUrl(remoteUrl)
         ? this.currentVersion
         : '';
     assetId = createHash('sha256')
@@ -367,7 +370,9 @@ export class AssetCacheManager {
         parsed.protocol !== 'https:' ||
         (!['raw.communitydragon.org', 'ddragon.leagueoflegends.com', 'arammayhem.com'].includes(
           parsed.hostname,
-        ) && !isMayhemItemIconUrl(url)) ||
+        ) &&
+          !isMayhemItemIconUrl(url) &&
+          !isTftIconUrl(url)) ||
         (parsed.hostname === 'arammayhem.com' &&
           (parsed.origin !== 'https://arammayhem.com' ||
             !/^\/augments\/[^/]+\.(?:png|webp|jpg)$/i.test(parsed.pathname))) ||

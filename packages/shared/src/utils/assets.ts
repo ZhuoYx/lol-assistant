@@ -391,3 +391,12 @@ export function extractMajorVersion(fullVersion: string): string {
 export function getAssetCacheKey(assetType: string, assetId: string | number): string {
   return `${assetType}/${assetId}`;
 }
+
+/** 只接受云顶图鉴与统计站的图片目录。 */
+export function isTftIconUrl(url: string): boolean {
+  return (
+    /^https:\/\/(?:game\.gtimg\.cn\/images\/lol\/act\/img\/tft|c-tft-api\.op\.gg\/img|tft-api\.op\.gg\/api\/v3\/meta\/augment-icons)\/[\w./-]+\.(?:png|jpe?g|webp|svg)$/i.test(
+      url,
+    ) && !url.includes('..')
+  );
+}

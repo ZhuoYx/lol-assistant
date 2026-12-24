@@ -12,6 +12,7 @@ import { pollForLOLClient } from './utils/process';
 import { lcuClient } from './lcu/client';
 import { lcuWebSocket } from './lcu/websocket';
 import { registerAllIpcHandlers } from './ipc/index';
+import { isTftGame, type GameflowSnapshot } from './ipc/connection';
 import { getAutoAcceptSettings } from './ipc/client-settings';
 import { assetCacheManager } from './assets/index';
 import { lanProxyServer } from './proxy/server';
@@ -30,6 +31,7 @@ let cancelPoll: (() => void) | null = null;
 let isQuitting = false;
 /** 上一次游戏阶段 */
 let lastGamePhase: GamePhase = 'None';
+let lastGameIsTft = false;
 /** 自动接受定时器 */
 let autoAcceptTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -150,16 +152,16 @@ function cancelAutoAccept(): void {
  * 处理游戏阶段变化
  * 驱动系统通知、窗口激活和事件转发
  */
-function handleGamePhaseChange(phase: GamePhase): void {
-  if (phase === lastGamePhase) return;
+function handleGamePhaseChange(phase: GamePhase, isTft: boolean): void {
+  if (phase === lastGamePhase && isTft === lastGameIsTft) return;
 
   const previousPhase = lastGamePhase;
   lastGamePhase = phase;
-
+  lastGameIsTft = isTft;
+  mainWindow?.webContents.send('game:phase-change', { phase, isTft });
+  // 同一阶段后到的队列信息只更新界面，不重复发通知或重置接受计时器。
+  if (phase === previousPhase) return;
   logger.info(`游戏阶段变化: ${previousPhase} -> ${phase}`);
-
-  // 转发到渲染进程
-  mainWindow?.webContents.send('game:phase-change', phase);
 
   // 自动接受对局
   cancelAutoAccept();
@@ -180,15 +182,15 @@ function handleGamePhaseChange(phase: GamePhase): void {
   }
 
   // 进入选人阶段：自动激活窗口 + 系统通知
-  if (phase === 'ChampSelect') {
+  if (!isTft && phase === 'ChampSelect') {
     activateWindow();
     showSystemNotification('英雄联盟助手', '进入英雄选择阶段，已为你激活窗口');
   }
 
   // 对局开始：通知
   if (phase === 'InProgress' || phase === 'GameStart') {
-    if (previousPhase === 'ChampSelect') {
-      showSystemNotification('英雄联盟助手', '对局开始，已自动切换到对局分析');
+    if (!isTft && previousPhase === 'ChampSelect') {
+      showSystemNotification('英雄联盟助手', '对局开始');
     }
   }
 
@@ -206,9 +208,9 @@ function initGameflowMonitor(): void {
   const gameflowUri = '/lol-gameflow/v1/session';
 
   lcuWebSocket.subscribe(gameflowUri, (event: LCUEvent) => {
-    const data = event.data as { phase?: string } | null;
+    const data = event.data as GameflowSnapshot | null;
     if (data?.phase) {
-      handleGamePhaseChange(data.phase as GamePhase);
+      handleGamePhaseChange(data.phase as GamePhase, isTftGame(data));
     }
   });
 
@@ -236,10 +238,10 @@ function initLCUConnection(): void {
 
           // 主动查询当前 gameflow 状态，解决应用在 BP 中打开时的问题
           try {
-            const session = (await lcuAPI.getGameflowSession()) as { phase?: string } | null;
+            const session = (await lcuAPI.getGameflowSession()) as GameflowSnapshot | null;
             if (session?.phase) {
               logger.info(`WebSocket 连接后获取到当前游戏阶段: ${session.phase}`);
-              handleGamePhaseChange(session.phase as GamePhase);
+              handleGamePhaseChange(session.phase as GamePhase, isTftGame(session));
             }
           } catch {
             // 静默失败，可能不在对局中
@@ -254,6 +256,7 @@ function initLCUConnection(): void {
   lcuClient.on('disconnected', () => {
     lcuWebSocket.disconnect();
     lastGamePhase = 'None';
+    lastGameIsTft = false;
     cancelAutoAccept();
     // 重新开始轮询
     startProcessPolling();
