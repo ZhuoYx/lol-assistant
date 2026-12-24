@@ -2,7 +2,7 @@
 
 连接本地英雄联盟客户端的 Windows 桌面助手。侧栏顶部可在「英雄联盟」和「云顶之弈」间切换。切换时会回到该模式上次打开的页面，退出助手后重置。
 
-**当前版本：1.0.2 · 平台：Windows x64**
+**当前版本：1.0.3 · 平台：Windows x64**
 
 [下载已发布版本](https://github.com/ZhuoYx/lol-assistant/releases) · [自动更新与发布说明](docs/releasing.md)
 
