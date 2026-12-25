@@ -41,7 +41,8 @@ export class ScraperManager implements IChampionDataScraper {
     const source = this.source;
     const storage = this.storages[source];
     const cached = role ? await storage.getChampionBuilds(championId, role) : null;
-    if (cached?.dataSource === source && cached.availableRoles?.length) return cached;
+    // 旧缓存只有三件套和每组的第一套符文。
+    if (cached?.dataSource === source && cached.availableRoles?.length && Array.isArray(cached.laterItems)) return cached;
     const result = await this.providers[source].getChampionBuilds(championId, role);
     await storage.saveChampionBuilds(result);
     await storage.saveDataVersion({ patch: result.patch, source, lastUpdated: Date.now() });

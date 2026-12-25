@@ -17,8 +17,10 @@ import type {
   ChampionRankingList,
   RuneBuild,
   ItemBuild,
-  CounterInfo,
+  LaterItemGroup,
 } from '@lol-assistant/shared';
+import { candidateMatchups, getRuneBuildName, isCompletedItem } from '@lol-assistant/shared';
+import { fetchLaterItems } from './opgg-items';
 import { logger } from '../utils/logger';
 
 // ─── OPGG API 类型定义 ──────────────────────────────────
@@ -42,6 +44,36 @@ type RegionType =
 
 /** 位置类型 */
 type PositionType = 'top' | 'jungle' | 'mid' | 'adc' | 'support' | 'none';
+
+interface OpRune {
+  primary_page_id?: number;
+  primary_rune_ids?: number[];
+  secondary_page_id?: number;
+  secondary_rune_ids?: number[];
+  stat_mod_ids?: number[];
+  play?: number;
+  play_count?: number;
+  sample_count?: number;
+  win?: number;
+  win_rate?: number;
+  pick_rate?: number;
+  builds?: OpRune[];
+}
+
+/** last_items 是最终持有装备的统计，不能据此判断购买顺序。 */
+function fallbackItems(rows: { ids?: number[]; play?: number; win?: number; pick_rate?: number }[] = []): LaterItemGroup[] {
+  const options = rows.flatMap(({ ids, play, win, pick_rate }) => {
+    const itemId = Number(ids?.[0]);
+    if (!isCompletedItem(itemId)) return [];
+    return [{
+      itemId,
+      sampleSize: play,
+      winRate: play && win != null ? win / play : undefined,
+      pickRate: pick_rate,
+    }];
+  });
+  return options.length ? [{ slot: 'other', options: options.slice(0, 10) }] : [];
+}
 
 /** 角色映射 */
 const ROLE_MAP: Record<string, PositionType> = {
@@ -180,10 +212,10 @@ export class OPGGScraper implements IChampionDataScraper {
 
     // getChampion 端点：/api/{region}/champions/ranked/{id}/{position}
     const url = `/api/${this.region}/champions/ranked/${championId}/${position}`;
-    const response = await this.http.get(url, {
-      params: { tier: this.tier },
-      signal,
-    });
+    const [response, laterItems] = await Promise.all([
+      this.http.get(url, { params: { tier: this.tier }, signal }),
+      fetchLaterItems(championId, position, this.region, this.tier, signal),
+    ]);
 
     // OPGG API 返回的数据在 response.data.data 下
     const rawData = response.data;
@@ -191,7 +223,7 @@ export class OPGGScraper implements IChampionDataScraper {
     const patch = rawData?.meta?.version ?? '';
 
     // 提取该英雄实际可用的位置列表
-    const positions = innerData?.positions ?? [];
+    const positions = innerData?.summary?.positions ?? innerData?.positions ?? [];
     const availableRoles: string[] = positions
       .map((p: Record<string, unknown>) => (p.name ?? '').toString().toLowerCase())
       .filter((r: string) => r && r !== 'none');
@@ -218,6 +250,7 @@ export class OPGGScraper implements IChampionDataScraper {
       dataSource: 'opgg',
       runeBuilds,
       itemBuilds,
+      laterItems: laterItems.length ? laterItems : fallbackItems(innerData?.last_items ?? []),
       skillOrder,
       skillPriority,
       availableRoles,
@@ -231,7 +264,7 @@ export class OPGGScraper implements IChampionDataScraper {
     role?: string,
     signal?: AbortSignal,
   ): Promise<ChampionCounters> {
-    const position = this.normalizePosition(role);
+    const position = role ? this.normalizePosition(role) : await this.detectBestPosition(championId, signal);
 
     logger.info(`从 OP.GG API 获取英雄 ${championId} 克制关系 (position=${position})...`);
 
@@ -244,16 +277,17 @@ export class OPGGScraper implements IChampionDataScraper {
 
     const rawData = response.data;
     const innerData = rawData?.data ?? rawData;
-    const counters = this.parseCounters(innerData);
+    const counters = this.parseCounters(championId, innerData?.counters ?? []);
 
     logger.info(
       `英雄 ${championId} 克制关系获取成功：` +
-      `${counters.hardCounters.length} 克制, ${counters.easyMatchups.length} 优势`,
+      `${counters.hardCounters.length} 推荐, ${counters.easyMatchups.length} 慎选`,
     );
 
     return {
       championId,
       role: position,
+      dataSource: 'opgg',
       ...counters,
     };
   }
@@ -366,47 +400,43 @@ export class OPGGScraper implements IChampionDataScraper {
   // ─── 数据解析方法 ──────────────────────────────────────
 
   /** 解析符文构建 */
-  private parseRuneBuilds(data: Record<string, unknown>): RuneBuild[] {
-    const runeBuilds: RuneBuild[] = [];
+  private parseRuneBuilds(data: { rune_pages?: OpRune[]; runes?: OpRune[] }): RuneBuild[] {
+    const builds = new Map<string, RuneBuild>();
 
-    const runePages = (data as any)?.rune_pages ?? [];
-    for (const page of runePages) {
-      // OPGG API: rune_pages[].builds[] 包含具体的符文配置变种
-      const builds = page.builds ?? [];
-      if (builds.length > 0) {
-        // 取使用率最高的变种作为该符文页的推荐
-        for (const build of builds) {
-          runeBuilds.push({
-            name: `符文配置 ${runeBuilds.length + 1}`,
-            winRate: build.play > 0 ? (build.win / build.play) : 0,
-            pickRate: build.pick_rate ?? page.pick_rate ?? 0,
-            sampleSize: build.play ?? 0,
-            primaryTree: build.primary_page_id ?? page.primary_page_id ?? 0,
-            primaryPerks: build.primary_rune_ids ?? [],
-            secondaryTree: build.secondary_page_id ?? page.secondary_page_id ?? 0,
-            secondaryPerks: build.secondary_rune_ids ?? [],
-            statShards: build.stat_mod_ids ?? [],
-          });
-          // 每个 rune_page 只取第一个（最热门的）build 变种
-          break;
-        }
-      } else {
-        // 兼容旧格式（rune_pages 直接有具体符文信息）
-        runeBuilds.push({
-          name: page.name ?? `符文配置 ${runeBuilds.length + 1}`,
-          winRate: page.play > 0 ? (page.win / page.play) : (page.win_rate ?? 0),
-          pickRate: page.pick_rate ?? 0,
-          sampleSize: page.play ?? page.play_count ?? page.sample_count ?? 0,
-          primaryTree: page.primary_page_id ?? 0,
-          primaryPerks: page.primary_rune_ids ?? [],
-          secondaryTree: page.secondary_page_id ?? 0,
-          secondaryPerks: page.secondary_rune_ids ?? [],
-          statShards: page.stat_mod_ids ?? [],
-        });
-      }
+    function add(row: OpRune, group?: OpRune) {
+      const primaryTree = row.primary_page_id ?? group?.primary_page_id;
+      const secondaryTree = row.secondary_page_id ?? group?.secondary_page_id;
+      const primaryPerks = row.primary_rune_ids ?? [];
+      const secondaryPerks = row.secondary_rune_ids ?? [];
+      const statShards = row.stat_mod_ids ?? [];
+      if (!primaryTree || !secondaryTree || primaryTree === secondaryTree) return;
+      if (primaryPerks.length !== 4 || secondaryPerks.length !== 2 || statShards.length !== 3) return;
+      const perks = [...primaryPerks, ...secondaryPerks, ...statShards];
+      if (perks.some(id => !Number.isSafeInteger(id) || id <= 0)) return;
+      const key = perks.join(',');
+      if (builds.has(key)) return;
+
+      const sampleSize = row.play ?? row.play_count ?? row.sample_count ?? 0;
+      // 分组中的 pick_rate 是组内占比，平铺的 runes 已是全局占比。
+      const rate = row.pick_rate ?? (group?.play ? sampleSize / group.play : 0);
+      builds.set(key, {
+        name: getRuneBuildName(primaryTree, primaryPerks[0], secondaryTree),
+        winRate: sampleSize && row.win != null ? row.win / sampleSize : (row.win_rate ?? 0),
+        pickRate: rate * (group?.pick_rate ?? 1),
+        sampleSize,
+        primaryTree, primaryPerks, secondaryTree, secondaryPerks, statShards,
+      });
     }
 
-    return runeBuilds;
+    for (const row of data?.runes ?? []) add(row);
+    for (const page of data?.rune_pages ?? []) {
+      if (page.builds?.length) {
+        for (const row of page.builds) add(row, page);
+      } else {
+        add(page);
+      }
+    }
+    return [...builds.values()];
   }
 
   /** 解析出装构建 */
@@ -479,48 +509,22 @@ export class OPGGScraper implements IChampionDataScraper {
     return [];
   }
 
-  /** 解析克制关系 */
-  private parseCounters(data: Record<string, unknown>): {
-    hardCounters: CounterInfo[];
-    easyMatchups: CounterInfo[];
-  } {
-    const d = data as any;
-    const hardCounters: CounterInfo[] = [];
-    const easyMatchups: CounterInfo[] = [];
-
-    // counters 数据包含在英雄详情返回中
-    const countersData = d?.counters ?? [];
-
-    for (const counter of countersData) {
-      const play = counter.play ?? counter.play_count ?? 0;
-      const win = counter.win ?? 0;
-      // 计算胜率百分比（OPGG 返回的是绝对数值）
-      const winRate = play > 0 ? (win / play) * 100 : (counter.win_rate ?? 0);
-
-      const info: CounterInfo = {
-        championId: counter.champion_id ?? counter.id,
-        winRate,
-        sampleSize: play,
+  private parseCounters(championId: number, counters: {
+    champion_id?: number; id?: number; play?: number; play_count?: number;
+    win?: number; win_rate?: number;
+  }[]) {
+    const rows = counters.map((counter) => {
+      const sampleSize = counter.play ?? counter.play_count ?? 0;
+      const ratio = sampleSize > 0 && counter.win != null
+        ? counter.win / sampleSize
+        : counter.win_rate;
+      return {
+        championId: counter.champion_id ?? counter.id ?? 0,
+        enemyWinPercent: ratio == null ? NaN : ratio * 100,
+        sampleSize,
       };
-
-      // 对手胜率 > 50% 说明我方劣势（对方克制我）
-      // 对手胜率 < 50% 说明我方优势
-      if (info.winRate > 50) {
-        hardCounters.push(info);
-      } else {
-        easyMatchups.push(info);
-      }
-    }
-
-    // 按胜率排序
-    hardCounters.sort((a, b) => b.winRate - a.winRate);
-    easyMatchups.sort((a, b) => a.winRate - b.winRate);
-
-    // 各取前 10
-    return {
-      hardCounters: hardCounters.slice(0, 10),
-      easyMatchups: easyMatchups.slice(0, 10),
-    };
+    });
+    return candidateMatchups(championId, rows);
   }
 
   // ─── 工具方法 ──────────────────────────────────────────

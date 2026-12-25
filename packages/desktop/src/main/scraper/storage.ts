@@ -133,7 +133,8 @@ export class ScraperStorage {
   /** 获取英雄克制关系 */
   async getChampionCounters(championId: number, role: string): Promise<ChampionCounters | null> {
     try {
-      const filePath = path.join(this.baseDir, 'counters', `${championId}_${role}.json`);
+      // 旧文件混用了不同英雄的胜率视角，不可复用。
+      const filePath = path.join(this.baseDir, 'counters', `${championId}_${role}_candidate.json`);
       const data = await fs.readFile(filePath, 'utf-8');
       const entry = JSON.parse(data) as CacheEntry<ChampionCounters>;
       if (Date.now() > entry.expiresAt) return null;
@@ -147,7 +148,7 @@ export class ScraperStorage {
   async saveChampionCounters(counters: ChampionCounters): Promise<void> {
     const dir = path.join(this.baseDir, 'counters');
     await this.ensureDir(dir);
-    const filePath = path.join(dir, `${counters.championId}_${counters.role}.json`);
+    const filePath = path.join(dir, `${counters.championId}_${counters.role}_candidate.json`);
     const entry: CacheEntry<ChampionCounters> = {
       data: counters,
       timestamp: Date.now(),

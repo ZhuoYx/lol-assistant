@@ -8,7 +8,8 @@ import type {
 } from '@lol-assistant/shared';
 import { useSummonerStore } from './summoner';
 
-export const useMatchStore = defineStore('match', () => {
+// 抽屉与主战绩页共用分页规则，分别保留列表、筛选条件和请求序号。
+export function createMatchState(getPuuid: () => string | undefined) {
   const matchList = ref<MatchSummary[]>([]);
   const recentMatches = ref<MatchSummary[]>([]);
   const currentMatch = ref<MatchDetail | null>(null);
@@ -32,7 +33,7 @@ export const useMatchStore = defineStore('match', () => {
   const pageIds = new Map<number, number[]>();
 
   async function fetchMatchList(page = 1): Promise<boolean> {
-    const puuid = useSummonerStore().activePUUID;
+    const puuid = getPuuid();
     const key = `${puuid}/${filters.value.queue ?? 'all'}/${filters.value.championId ?? 'all'}`;
     const changedQuery = key !== queryKey;
     if (changedQuery) {
@@ -93,7 +94,7 @@ export const useMatchStore = defineStore('match', () => {
     recentMatches.value = [];
     try {
       const result = await window.electronAPI.getMatchList({
-        puuid: useSummonerStore().activePUUID,
+        puuid: getPuuid(),
         begIndex: 0,
         endIndex: 7,
       });
@@ -162,4 +163,8 @@ export const useMatchStore = defineStore('match', () => {
     setFilters,
     clear,
   };
-});
+}
+
+export const useMatchStore = defineStore('match', () =>
+  createMatchState(() => useSummonerStore().activePUUID),
+);

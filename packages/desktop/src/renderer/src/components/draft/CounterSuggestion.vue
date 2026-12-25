@@ -10,8 +10,10 @@
       <span v-if="dataVersion" class="version-tag">{{ dataVersion }}</span>
     </div>
 
-    <!-- Loading state -->
-    <div v-if="fetching" class="counter-loading">
+    <p v-if="recommendations.length || cautions.length" class="perspective">
+      胜率均为我方候选英雄对阵该敌方英雄的胜率
+    </p>
+    <div v-if="fetching && !recommendations.length" class="counter-loading">
       <div class="loading-bar">
         <div class="loading-bar-fill" />
       </div>
@@ -32,7 +34,9 @@
       >
         <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
       </svg>
-      <span class="empty-note">等待敌方选择英雄后显示克制推荐</span>
+      <span class="empty-note">{{
+        hasEnemies ? '暂无可选的优势英雄' : '等待敌方选择英雄后显示克制推荐'
+      }}</span>
     </div>
 
     <!-- Recommendations -->
@@ -43,33 +47,28 @@
           <span class="rec-name">{{ rec.championName }}</span>
           <span class="rec-reason">{{ rec.reason }}</span>
         </div>
-        <div v-if="rec.winRate > 0" class="rec-stats">
+        <div class="rec-stats">
           <span class="rec-wr" :class="wrClass(rec.winRate)">{{ formatWr(rec.winRate) }}</span>
           <span v-if="rec.sampleSize > 0" class="rec-sample"
             >{{ formatSample(rec.sampleSize) }}局</span
           >
         </div>
-        <div v-else class="rec-stats">
-          <span class="rec-static">经验推荐</span>
-        </div>
       </div>
     </div>
 
-    <!-- Enemy weaknesses -->
-    <div v-if="weaknesses.length > 0" class="weakness-section">
-      <span class="subsection-title">敌方弱势对局</span>
+    <!-- 敌方优势对局 -->
+    <div v-if="cautions.length > 0" class="weakness-section">
+      <span class="subsection-title">我方慎选</span>
       <div class="weakness-list">
-        <div v-for="w in weaknesses" :key="w.championId" class="weakness-item">
+        <div v-for="w in cautions" :key="w.championId" class="weakness-item">
           <div class="weakness-header">
             <ChampionIcon :champion-id="w.championId" :name="w.championName" size="xs" />
-            <span class="weakness-champ">{{ w.championName }} 不擅长对抗</span>
+            <span class="weakness-champ">对阵 {{ w.championName }}</span>
           </div>
           <div class="weakness-matchups">
-            <span v-for="matchup in w.easyMatchups" :key="matchup.championId" class="matchup-tag">
+            <span v-for="matchup in w.opponents" :key="matchup.championId" class="matchup-tag">
               {{ getChampName(matchup.championId) }}
-              <span v-if="matchup.winRate > 0" class="matchup-wr">{{
-                formatWr(matchup.winRate)
-              }}</span>
+              <span class="matchup-wr">{{ formatWr(matchup.winRate) }}</span>
             </span>
           </div>
         </div>
@@ -87,8 +86,9 @@ import { computed } from 'vue';
 
 const props = defineProps<{
   recommendations: CounterRecommendation[];
-  weaknesses: { championId: number; championName: string; easyMatchups: CounterInfo[] }[];
+  cautions: { championId: number; championName: string; opponents: CounterInfo[] }[];
   fetching: boolean;
+  hasEnemies: boolean;
   dataSource: 'opgg' | 'qq101' | null;
   dataVersion: string | null;
 }>();
@@ -109,9 +109,7 @@ function getChampName(id: number): string {
 }
 
 function formatWr(rate: number): string {
-  // 兼容两种格式：如果 rate > 1 说明已经是百分比值（如 52.3），否则是小数（如 0.523）
-  const pct = rate > 1 ? rate : rate * 100;
-  return `${pct.toFixed(1)}%`;
+  return `${rate.toFixed(1)}%`;
 }
 
 function formatSample(n: number): string {
@@ -121,10 +119,8 @@ function formatSample(n: number): string {
 }
 
 function wrClass(rate: number): string {
-  // 兼容两种格式
-  const pct = rate > 1 ? rate : rate * 100;
-  if (pct >= 55) return 'high';
-  if (pct <= 45) return 'low';
+  if (rate >= 55) return 'high';
+  if (rate <= 45) return 'low';
   return '';
 }
 </script>
@@ -303,13 +299,13 @@ function wrClass(rate: number): string {
   color: var(--color-text-placeholder);
 }
 
-.rec-static {
+.perspective {
+  margin: 0;
   font-size: var(--text-xs);
-  color: var(--color-text-placeholder);
-  font-style: italic;
+  color: var(--color-text-secondary);
 }
 
-/* Weaknesses */
+/* 对位劣势 */
 .weakness-section {
   display: flex;
   flex-direction: column;
@@ -367,7 +363,7 @@ function wrClass(rate: number): string {
 
 .matchup-wr {
   font-family: var(--font-mono);
-  font-size: 10px;
-  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  color: var(--color-lose-text);
 }
 </style>

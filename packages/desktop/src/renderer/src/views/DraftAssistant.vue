@@ -8,7 +8,7 @@
           : 'BP 阶段克制推荐与队伍分析'
       "
       ><template #actions
-        ><DataSourceSelect v-if="!isHextechAram" />
+        ><DataSourceSelect v-if="!isHextechAram || showBuilds" />
         <div v-if="isInChampSelect && session" class="draft-status">
           <span v-if="isAram && isHextechAram" class="mode-badge hextech">海克斯大乱斗</span
           ><span v-else-if="isAram" class="mode-badge aram">大乱斗</span
@@ -69,8 +69,32 @@
         </template>
       </EmptyState>
 
+      <template v-else>
+        <div v-if="myChampion" class="draft-switch glass-panel">
+          <div class="draft-pick">
+            <ChampionIcon :champion-id="myChampion" :name="getChampName(myChampion)" size="sm" />
+            <strong>{{ getChampName(myChampion) }}</strong>
+            <span>我的英雄</span>
+          </div>
+          <div role="group" aria-label="选人视图" class="draft-tabs">
+            <button :aria-pressed="!showBuilds" @click="showBuilds = false">
+              {{ isHextechAram ? '阵容与海克斯' : isAram ? '阵容与交换' : '阵容与克制' }}
+            </button>
+            <button :aria-pressed="showBuilds" @click="showBuilds = true">符文出装</button>
+          </div>
+        </div>
+        <DraftBuildPanel
+          v-if="myChampion"
+          v-show="showBuilds"
+          :key="`${myChampion}-${assignedRole}-${isAram}`"
+          :source="dataSource"
+          :visible="showBuilds"
+          :champion-id="myChampion"
+          :role="assignedRole"
+          :is-aram="isAram"
+        />
       <!-- ═══════ ARAM 模式 ═══════ -->
-      <div v-else-if="isAram" class="aram-active">
+      <div v-if="isAram" v-show="!showBuilds" class="aram-active">
         <!-- 我方队伍 -->
         <div class="aram-section">
           <h2 class="section-title">我方阵容</h2>
@@ -146,8 +170,8 @@
         </div>
 
         <MayhemAugmentPanel
-          v-if="isHextechAram && myMayhemChampion"
-          :champion-id="myMayhemChampion"
+          v-if="isHextechAram && myChampion"
+          :champion-id="myChampion"
           compact
         />
 
@@ -177,7 +201,7 @@
       </div>
 
       <!-- ═══════ 排位/匹配模式 ═══════ -->
-      <div v-else class="draft-active">
+      <div v-else v-show="!showBuilds" class="draft-active">
         <!-- Top: two team compositions side by side -->
         <div class="teams-row">
           <TeamComposition
@@ -204,7 +228,8 @@
         </div>
         <CounterSuggestion
           :recommendations="counterRecommendations"
-          :weaknesses="enemyWeaknesses"
+          :cautions="cautionMatchups"
+          :has-enemies="enemyTeamPicks.length > 0"
           :fetching="fetchingCounters"
           :data-source="dataSource"
           :data-version="dataVersion"
@@ -221,6 +246,7 @@
           </span>
         </div>
       </div>
+      </template>
     </div>
   </div>
 </template>
@@ -228,12 +254,13 @@
 <script setup lang="ts">
 import DataSourceSelect from '@/components/common/DataSourceSelect.vue';
 import PageHeader from '@/components/common/PageHeader.vue';
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useAppStore } from '@/stores';
-import { EmptyState } from '@/components/common';
+import { ChampionIcon, EmptyState } from '@/components/common';
+import DraftBuildPanel from '@/components/draft/DraftBuildPanel.vue';
 import TeamComposition from '@/components/draft/TeamComposition.vue';
 import CounterSuggestion from '@/components/draft/CounterSuggestion.vue';
-import { useDraftAssistant } from '@/composables/useDraftAssistant';
+import { draftRole, useDraftAssistant } from '@/composables/useDraftAssistant';
 import MayhemAugmentPanel from '@/components/aram/MayhemAugmentPanel.vue';
 
 const appStore = useAppStore();
@@ -249,26 +276,31 @@ const {
   benchChampions,
   myTeamPicks,
   enemyTeamPicks,
-  bannedChampionIds,
+  localPlayer,
   localPlayerCellId,
   timerPhase,
   timeLeft,
   counterRecommendations,
-  enemyWeaknesses,
+  cautionMatchups,
   fetchingCounters,
   dataSource,
   dataVersion,
   getChampName,
   getAramTier,
-  aramTierLoading,
   benchSwapChampion,
   swappingChampionId,
 } = useDraftAssistant();
 
-const myMayhemChampion = computed(
-  () =>
-    myTeamPicks.value.find((member) => member.cellId === localPlayerCellId.value)?.championId || 0,
-);
+const myChampion = computed(() => {
+  const player = localPlayer.value;
+  if (player && player.championId > 0) return player.championId;
+  return isAram.value ? 0 : Math.max(0, player?.championPickIntent ?? 0);
+});
+const assignedRole = computed(() => isAram.value ? undefined : draftRole(localPlayer.value?.assignedPosition));
+const showBuilds = ref(false);
+watch(myChampion, (id) => {
+  if (!id) showBuilds.value = false;
+});
 
 const phaseLabel = computed(() => {
   switch (timerPhase.value) {
@@ -286,16 +318,50 @@ const phaseLabel = computed(() => {
 /** Split bans into my team and enemy team */
 const myBans = computed(() => {
   if (!session.value) return [];
-  return (session.value.bans.myTeamBans ?? []).filter((id) => id > 0);
+  return (session.value.bans?.myTeamBans ?? []).filter((id) => id > 0);
 });
 
 const enemyBans = computed(() => {
   if (!session.value) return [];
-  return (session.value.bans.theirTeamBans ?? []).filter((id) => id > 0);
+  return (session.value.bans?.theirTeamBans ?? []).filter((id) => id > 0);
 });
 </script>
 
 <style scoped>
+.draft-switch, .draft-pick, .draft-tabs {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.draft-switch {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding: 10px 16px;
+  margin-bottom: 16px;
+}
+.draft-pick span {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+.draft-tabs {
+  padding: 4px;
+  border-radius: 12px;
+  gap: 4px;
+  background: var(--color-bg-tertiary);
+}
+.draft-tabs button {
+  background: transparent;
+  color: var(--color-text-secondary);
+  border: 0;
+  font-weight: 600;
+  padding: 7px 14px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.draft-tabs button[aria-pressed='true'] {
+  color: var(--color-filter-on-active);
+  background: var(--color-filter-active);
+}
 .draft-status {
   display: flex;
   align-items: center;

@@ -1,14 +1,14 @@
 <template>
   <div class="page rune-page">
-    <PageHeader title="符文与出装" subtitle="热门配置推荐 · 一键应用"
+    <PageHeader title="符文与出装" subtitle="符文推荐 · 出装路线 · 技能加点"
       ><template #actions><DataSourceSelect /></template
     ></PageHeader>
 
     <div class="rune-content">
       <!-- Not connected -->
       <EmptyState
-        class="glass-panel"
         v-if="!appStore.isConnected"
+        class="glass-panel"
         title="未连接客户端"
         description="请启动英雄联盟客户端以使用符文推荐"
       >
@@ -244,16 +244,17 @@
           <!-- Main build grid: rune + items side-by-side -->
           <div class="build-columns" :class="{ 'is-switching': switchingRole }">
             <RuneDisplay
+              :key="`${buildConfig.championId}-${buildConfig.role}`"
               :rune-builds="buildConfig.runeBuilds"
-              :selected-index="selectedRuneIndex"
+              :target-rune="targetRune"
               :applying="applying"
               :apply-success="applySuccess"
               :apply-error="applyError"
-              @select="selectRune"
               @apply="applyRune"
             />
             <ItemBuildDisplay
               :item-builds="buildConfig.itemBuilds"
+              :later-items="buildConfig.laterItems"
               :selected-index="selectedItemIndex"
               @select="selectItem"
             />
@@ -261,6 +262,7 @@
 
           <!-- Skill order as independent full-width card -->
           <SkillOrderCard
+            :champion-id="buildConfig.championId"
             :skill-order="buildConfig.skillOrder"
             :skill-priority="buildConfig.skillPriority"
           />
@@ -314,7 +316,7 @@ const {
   applying,
   applySuccess,
   applyError,
-  selectedRuneIndex,
+  targetRune,
   selectedItemIndex,
   sourceLabel,
   currentChampionId,
@@ -325,7 +327,7 @@ const {
   switchRole,
   refreshBuilds,
   applyRune,
-  selectRune,
+  clearChampion,
   selectItem,
 } = useRuneBuilder();
 
@@ -344,8 +346,7 @@ function onChampionChange(championId: number | null) {
   if (championId !== null) {
     selectChampion(championId);
   } else {
-    buildConfig.value = null;
-    currentChampionId.value = null;
+    clearChampion();
   }
 }
 

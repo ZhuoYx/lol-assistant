@@ -92,14 +92,19 @@ test('log IPC saves a real UTF-8 report and handles cancellation, failure and du
   });
 });
 
-test('101 source decodes captured ranked, rune, item and counter responses', async () => {
+function mockQQ101(responses = fixtures) {
   const scraper = new QQ101Scraper();
   scraper.http = { get: async (url, options) => {
     if (url.includes('versionlist')) return { data: { code: 0, data: [{ name: '16.21' }] } };
     assert.equal(options.params.version_id, '16.21');
     const kind = url.split('lol_101strategy')[1].replace(/^_/, '') || 'rank';
-    return { data: fixtures[kind] };
+    return { data: responses[kind] };
   } };
+  return scraper;
+}
+
+test('101 source decodes captured ranked, rune, item and counter responses', async () => {
+  const scraper = mockQQ101();
   const ranking = await scraper.getChampionRankings();
   assert.ok(ranking.rankings.some(r => r.championId === 99 && r.position === 'mid'));
   const builds = await scraper.getChampionBuilds(99, 'mid');
@@ -107,13 +112,263 @@ test('101 source decodes captured ranked, rune, item and counter responses', asy
   const comet = builds.runeBuilds.find(r => r.primaryPerks[0] === 8229);
   assert.equal(comet.primaryTree, 8200);
   assert.equal(comet.secondaryTree, 8100);
+  assert.equal(comet.winRate, 49.68 / 100);
+  assert.equal(comet.pickRate, 33.6 / 100);
+  assert.equal(builds.runeBuilds[9].pickRate, 0.69 / 100);
   assert.equal(comet.primaryPerks.length + comet.secondaryPerks.length + comet.statShards.length, 9);
   assert.deepEqual(builds.itemBuilds[0].items, [6655, 4646, 4645]);
+  assert.equal(builds.itemBuilds[0].pickRate, 9.16 / 100);
+  assert.equal(builds.itemBuilds[0].winRate, 52.98 / 100);
+  assert.deepEqual(builds.laterItems.map(group => [group.slot, group.options.length]), [[4, 5], [5, 5], [6, 5]]);
+  assert.deepEqual(builds.laterItems[0].options[0], { itemId: 3089, pickRate: 24.02 / 100, winRate: 60.59 / 100 });
+  assert.deepEqual(builds.laterItems.map(group => group.options[0].itemId), [3089, 3089, 3089]);
   assert.deepEqual(builds.skillPriority, ['E', 'Q', 'W']);
-  assert.deepEqual(builds.skillOrder, []); // Do not invent a full 18-level order.
+  assert.deepEqual(builds.skillOrder, [...'EQWEEREQEQRQQWW']);
   const counters = await scraper.getChampionCounters(99, 'mid');
   assert.ok(Math.abs(counters.hardCounters[0].winRate - 62.16) < 0.001);
+  assert.equal(counters.easyMatchups[0].championId, 901);
+  assert.ok(Math.abs(counters.easyMatchups[0].winRate - 29.7) < 0.001);
   assert.throws(() => unpack101({ code: 500 }), /数据请求失败/);
+});
+
+test('101 保留完整的基石方案、独立后续装备和实际逐级加点', async () => {
+  const response = detail => ({ code: 0, data: { result: JSON.stringify(detail) } });
+  const runes = [
+    '2_8992_zz_8992,8226,8210,8237,8106,8126,5008,5008,5001_6.4_51.2_200',
+    '1_8112_ws_8112,8139,8137,8106,8210,8226,5008,5008,5001_42.8_50.1_2300',
+    '3_8112_ws_8112,8139,8137,8106,8210,8226,5008,5001_1_51_80',
+    '4_8112_ws_8128,8139,8137,8106,8210,8226,5008,5008,5001_1_51_80',
+  ];
+  const scraper = mockQQ101({
+    ...fixtures,
+    runeinfo: response({ rune_top_details: runes.join('#') }),
+    build: response({ forth_details: '-1', sixth_details: '3157_2_0_50#0_3_40_20#3089_1_1_63' }),
+    skill_point: response({ detaildetails: '1,2,3:91:60@2,1,3,1,1,4,1,2,1,2,4,2,2,3,3,4,3,3_46_60' }),
+  });
+  const builds = await scraper.getChampionBuilds(103, 'mid');
+  assert.deepEqual(builds.runeBuilds.map(r => [r.primaryTree, r.primaryPerks[0]]), [[8100, 8112], [8200, 8992]]);
+  assert.deepEqual(builds.laterItems, [{ slot: 6, options: [
+    { itemId: 3089, pickRate: 0.01, winRate: 0.63 },
+    { itemId: 3157, pickRate: 0, winRate: 0.5 },
+  ] }]);
+  assert.deepEqual(builds.skillPriority, ['Q', 'W', 'E']);
+  assert.deepEqual(builds.skillOrder, [...'WQEQQRQWQWRWWEEREE']);
+  const summaryOnly = mockQQ101({ ...fixtures, skill_point: response({ detaildetails: '3,1,2:90:50' }) });
+  const partial = await summaryOnly.getChampionBuilds(99, 'mid');
+  assert.deepEqual(partial.skillPriority, ['E', 'Q', 'W']);
+  assert.deepEqual(partial.skillOrder, []);
+});
+
+test('OP.GG 展开同组变体、合并重复方案并折算全局使用率，后续装备失败时排除散件', async () => {
+  const primary = {
+    primary_page_id: 8100, secondary_page_id: 8200, primary_rune_ids: [8112, 8139, 8140, 8106],
+    secondary_rune_ids: [8210, 8226], stat_mod_ids: [5005, 5008, 5001], play: 240, win: 121, pick_rate: 0.6,
+  };
+  const second = { ...primary, stat_mod_ids: [5008, 5008, 5001], play: 160, win: 89, pick_rate: 0.4 };
+  const { OPGGScraper } = load('src/main/scraper/opgg.ts', {
+    '../utils/logger': { logger: { info() {} } },
+    './opgg-items': { fetchLaterItems: async () => [] },
+  });
+  const scraper = new OPGGScraper();
+  scraper.http = { get: async () => ({ data: { data: {
+    summary: { positions: [{ name: 'MID' }] },
+    runes: [{ ...primary, pick_rate: 0.3 }],
+    rune_pages: [{ pick_rate: 0.5, builds: [primary, second, { ...second, stat_mod_ids: [] }] }],
+    last_items: [{ ids: [1082] }, { ids: [3020] }, { ids: [3157], play: 10, win: 5, pick_rate: 0.2 }],
+  } } }) };
+  const config = await scraper.getChampionBuilds(103, 'mid');
+  assert.deepEqual(config.availableRoles, ['mid']);
+  assert.deepEqual(config.runeBuilds.map(r => r.pickRate), [0.3, 0.2]);
+  assert.equal(config.runeBuilds[1].name, '主宰 · 电刑 + 巫术');
+  assert.deepEqual(config.laterItems, [{ slot: 'other', options: [
+    { itemId: 3157, pickRate: 0.2, winRate: 0.5, sampleSize: 10 },
+  ] }]);
+});
+
+test('克制推荐统一为我方候选胜率，平局、无对局和查询英雄自身不参与推荐', async () => {
+  const { OPGGScraper } = load('src/main/scraper/opgg.ts', {
+    '../utils/logger': { logger: { info() {} } },
+    './opgg-items': { fetchLaterItems: async () => [] },
+  });
+  const scraper = new OPGGScraper();
+  scraper.http = { get: async () => ({ data: { data: { counters: [
+    { champion_id: 50, play: 44, win: 18 },
+    { champion_id: 161, play: 60, win: 39 },
+    { champion_id: 3, play: 0, win: 0 },
+    { champion_id: 28, play: 10, win: 5 },
+    { champion_id: 103, play: 3, win: 1 },
+    { champion_id: 75, play: 100, win: 99 },
+  ] } } }) };
+  const result = await scraper.getChampionCounters(103, 'mid');
+  assert.deepEqual(result.hardCounters.map(c => c.championId), [50]);
+  assert.equal(result.hardCounters[0].winRate.toFixed(1), '59.1');
+  assert.deepEqual(result.easyMatchups.map(c => c.winRate), [1, 35]);
+});
+
+test('选人助手排除已选及禁用项，切换来源与分路时忽略旧的克制响应', async () => {
+  const vue = scopedRequire('vue');
+  const state = vue.reactive({ gamePhase: 'ChampSelect', championDataSource: 'opgg' });
+  const requests = [];
+  global.window = { electronAPI: {
+    getScraperDataVersion: async () => null,
+    getChampionCounters: (id, role) => new Promise(resolve => requests.push({ id, role, resolve })),
+  } };
+  const { useDraftAssistant, draftRole } = load('src/renderer/src/composables/useDraftAssistant.ts', {
+    vue: { ...vue, onMounted() {}, onUnmounted() {} },
+    '@/stores/app': { useAppStore: () => state },
+  });
+  assert.equal(draftRole('BOTTOM'), 'adc');
+  assert.equal(draftRole('UTILITY'), 'support');
+  const draft = useDraftAssistant();
+  draft.session.value = {
+    myTeam: [{ championId: 99, cellId: 1 }], localPlayerCellId: 1,
+    theirTeam: [{ championId: 103, assignedPosition: 'middle' }],
+    bans: { myTeamBans: [1], theirTeamBans: [2] },
+  };
+  await vue.nextTick();
+  state.championDataSource = 'qq101';
+  await vue.nextTick();
+  draft.session.value.theirTeam[0].assignedPosition = 'utility';
+  await vue.nextTick();
+  assert.deepEqual(requests.map(r => r.role), ['mid', 'mid', 'support']);
+  const reply = ids => ({ championId: 103, dataSource: 'qq101',
+    hardCounters: ids.map(championId => ({ championId, winRate: 56, sampleSize: 10 })),
+    easyMatchups: [{ championId: 161, winRate: 35, sampleSize: 60 }],
+  });
+  requests[2].resolve(reply([99, 103, 1, 2, 50]));
+  requests[0].resolve(reply([88]));
+  requests[1].resolve(reply([77]));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(draft.counterRecommendations.value.map(c => c.championId), [50]);
+  assert.deepEqual(draft.cautionMatchups.value[0].opponents.map(c => c.championId), [161]);
+});
+
+test('召唤师抽屉独立分页和查看详情，快速切换、关闭和部分请求失败不会串号', async () => {
+  setActivePinia(createPinia());
+  const pending = [];
+  const match = load('src/renderer/src/stores/match.ts', {
+    './summoner': { useSummonerStore: () => ({ activePUUID: 'self' }) },
+  });
+  const { useSummonerDrawerStore } = load('src/renderer/src/stores/summoner-drawer.ts', { './match': match });
+  const main = match.useMatchStore();
+  main.currentPage = 3;
+  main.currentMatch = { gameId: 789 };
+  main.filters = { queue: 440 };
+  const drawer = useSummonerDrawerStore();
+  const queries = [];
+  global.window = { electronAPI: {
+    getSummonerById: puuid => new Promise(resolve => pending.push(() => resolve({ puuid }))),
+    getRankStats: async () => { throw Error('hidden'); },
+    getMatchList: params => new Promise(resolve => {
+      queries.push([params.puuid, params.begIndex, params.endIndex, params.queue]);
+      pending.push(() => resolve({ matches: [{ gameId: params.begIndex + 1, championId: 99,
+        kills: 2, deaths: 1, assists: 3, win: params.puuid === 'second' }], hasMore: true }));
+    }),
+    getMatchDetail: async gameId => ({ gameId, participants: [] }),
+  } };
+  drawer.open('00000000-0000-0000-0000-000000000000');
+  drawer.open('first');
+  drawer.open('second', { puuid: 'second' });
+  pending[2](); pending[1](); pending[0]();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(drawer.profile.puuid, 'second');
+  assert.equal(drawer.ranks, null);
+  assert.equal(drawer.summary.wins, 1);
+  assert.equal(drawer.summary.kda, '5.00');
+  drawer.inspectMatch(1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(drawer.history.currentMatch.gameId, 1);
+  drawer.history.setFilters({ queue: 420 });
+  const next = drawer.history.fetchMatchList(2);
+  drawer.close();
+  pending[3]();
+  await next;
+  assert.deepEqual(queries, [['first', 0, 9, undefined], ['second', 0, 9, undefined], ['second', 10, 19, 420]]);
+  assert.equal(drawer.history.matchList.length, 0);
+  assert.equal(drawer.profile, null);
+  assert.equal(main.currentPage, 3);
+  assert.equal(main.filters.queue, 440);
+  assert.equal(main.currentMatch.gameId, 789);
+});
+
+test('符文按胜率和样本数降序展示，点击哪行就只应用哪行的九个符文 ID', async () => {
+  const { useRuneBuilder } = load('src/renderer/src/composables/useRuneBuilder.ts');
+  const builds = await mockQQ101().getChampionBuilds(99, 'mid');
+  const [first, second, third] = builds.runeBuilds;
+  builds.runeBuilds = [
+    { ...first, winRate: 0.5, sampleSize: 500 },
+    { ...second, winRate: 0.6, sampleSize: 30 },
+    { ...third, winRate: 0.6, sampleSize: 100 },
+  ];
+  const calls = [];
+  global.window = { electronAPI: {
+    getChampionBuilds: async () => builds,
+    applyPerksPage: async page => { calls.push(page); },
+  } };
+  const builder = useRuneBuilder();
+  await builder.fetchBuilds(99);
+  const list = builder.buildConfig.value.runeBuilds;
+  assert.deepEqual(list.map(r => r.sampleSize), [100, 30, 500]);
+  await Promise.all([builder.applyRune(list[2]), builder.applyRune(list[0])]);
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].name.includes('奥术彗星'));
+  assert.equal(calls[0].primaryStyleId, first.primaryTree);
+  assert.equal(calls[0].subStyleId, first.secondaryTree);
+  assert.deepEqual(calls[0].selectedPerkIds, [...first.primaryPerks, ...first.secondaryPerks, ...first.statShards]);
+  assert.equal(builder.targetRune.value, list[2]);
+  assert.equal(builder.applySuccess.value, true);
+});
+
+test('应用符文覆盖首个可编辑且可删除的个人页，无符合条件的页面时直接创建', async () => {
+  const api = {};
+  const writes = [];
+  const pages = [
+    { id: 1, isEditable: false, isDeletable: true },
+    { id: 2, isEditable: true, isDeletable: false },
+    { id: 3, isEditable: true, isDeletable: true },
+    { id: 4, isEditable: true, isDeletable: true },
+  ];
+  const { registerPerksIpcHandlers } = load('src/main/ipc/perks.ts', {
+    electron: { ipcMain: { handle: (name, fn) => { api[name] = fn; } } },
+    '../utils/logger': { logger: { info() {}, error() {} } },
+    '../lcu/api': { lcuAPI: {
+      getPerksPages: async () => pages,
+      deletePerksPage: async id => { writes.push(['delete', id]); },
+      createPerksPage: async page => { writes.push(['create', page]); },
+    } },
+  });
+  registerPerksIpcHandlers();
+  const page = {
+    name: '阿狸 · 电刑', primaryStyleId: 8100, subStyleId: 8200,
+    selectedPerkIds: [8112, 8139, 8140, 8106, 8210, 8226, 5008, 5008, 5001],
+  };
+  await api['perks:apply'](null, page);
+  assert.deepEqual(writes, [['delete', 3], ['create', page]]);
+
+  pages.splice(2);
+  writes.length = 0;
+  await api['perks:apply'](null, page);
+  assert.deepEqual(writes, [['create', page]]);
+});
+
+test('切换英雄和清空搜索时丢弃过期的出装响应', async () => {
+  const { useRuneBuilder } = load('src/renderer/src/composables/useRuneBuilder.ts');
+  const requests = [];
+  global.window = { electronAPI: { getChampionBuilds: () => new Promise(resolve => requests.push(resolve)) } };
+  const builder = useRuneBuilder();
+  const first = builder.fetchBuilds(103);
+  const second = builder.fetchBuilds(99);
+  requests[1]({ championId: 99, role: 'mid' });
+  await second;
+  requests[0]({ championId: 103, role: 'mid' });
+  await first;
+  assert.equal(builder.buildConfig.value.championId, 99);
+  const pending = builder.switchRole('support');
+  builder.clearChampion();
+  requests[2]({ championId: 99, role: 'support' });
+  await pending;
+  assert.equal(builder.buildConfig.value, null);
+  assert.equal(builder.switchingRole.value, false);
 });
 
 test('pagination requests exactly one server page and replaces previous rows', async () => {

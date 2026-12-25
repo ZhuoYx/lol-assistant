@@ -176,6 +176,7 @@ import PageHeader from '@/components/common/PageHeader.vue';
 import { ref, computed, onMounted, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useMatchStore, useSummonerStore, useRankStore, useAppStore } from '@/stores';
+import { useSummonerDrawerStore } from '@/stores/summoner-drawer';
 import { LoadingSpinner, EmptyState, ErrorDisplay } from '@/components/common';
 import MatchFilter from '@/components/match/MatchFilter.vue';
 import MatchListItem from '@/components/match/MatchListItem.vue';
@@ -187,6 +188,7 @@ const appStore = useAppStore();
 const matchStore = useMatchStore();
 const summonerStore = useSummonerStore();
 const rankStore = useRankStore();
+const drawer = useSummonerDrawerStore();
 
 const selectedGameId = ref<number | null>(null);
 const currentQueue = ref<number | undefined>(undefined);
@@ -235,7 +237,7 @@ async function refresh() {
 }
 
 function viewPlayerHistory(puuid: string) {
-  router.push({ path: '/', query: { puuid } });
+  drawer.open(puuid, matchStore.currentMatch?.participants.find((p) => p.puuid === puuid));
 }
 
 function goBackToMine() {

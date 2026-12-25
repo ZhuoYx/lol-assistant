@@ -3,8 +3,8 @@
     <button
       v-if="clickable"
       class="player-link"
-      :aria-label="`查看 ${player.summonerName}${player.tagLine ? '#' + player.tagLine : ''} 的战绩`"
-      :title="`查看 ${player.summonerName}${player.tagLine ? '#' + player.tagLine : ''} 的战绩`"
+      :aria-label="`查看 ${player.summonerName}${player.tagLine ? '#' + player.tagLine : ''} 的召唤师详情`"
+      :title="`查看 ${player.summonerName}${player.tagLine ? '#' + player.tagLine : ''} 的召唤师详情`"
       @click="handleClick"
     />
     <div class="identity-row">

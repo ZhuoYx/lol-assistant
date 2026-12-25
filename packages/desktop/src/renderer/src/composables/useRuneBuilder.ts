@@ -2,15 +2,6 @@ import { ref, computed } from 'vue';
 import type { ChampionBuilds, RuneBuild, ItemBuild } from '@lol-assistant/shared';
 import { getChampionDisplayName } from '@lol-assistant/shared';
 
-/** 符文树名称映射（LCU perk style IDs） */
-const RUNE_TREE_MAP: Record<number, { name: string; color: string }> = {
-  8000: { name: '精密', color: '#c8aa6e' },
-  8100: { name: '主宰', color: '#d44242' },
-  8200: { name: '巫术', color: '#9faafc' },
-  8300: { name: '启迪', color: '#49aab9' },
-  8400: { name: '坚决', color: '#a1d586' },
-};
-
 /** 所有可选位置 */
 const ALL_ROLES = ['top', 'jungle', 'mid', 'adc', 'support'] as const;
 
@@ -25,6 +16,7 @@ export interface BuildConfig {
   dataSource: BuildSource;
   runeBuilds: RuneBuild[];
   itemBuilds: ItemBuild[];
+  laterItems: ChampionBuilds['laterItems'];
   skillOrder: string[];
   skillPriority: string[];
 }
@@ -48,8 +40,9 @@ export function useRuneBuilder() {
   const applySuccess = ref(false);
   const applyError = ref<string | null>(null);
 
-  // Selected indices
-  const selectedRuneIndex = ref(0);
+  const targetRune = ref<RuneBuild | null>(null);
+  let feedbackTimeout: ReturnType<typeof setTimeout> | undefined;
+  let requestId = 0;
   const selectedItemIndex = ref(0);
 
   // Current champion being viewed
@@ -69,7 +62,7 @@ export function useRuneBuilder() {
    * 推荐位置排在前面，非推荐位置排在后面
    */
   const allRoles = computed<RoleInfo[]>(() => {
-    const recommended = new Set(recommendedRoles.value.map(r => r.toLowerCase()));
+    const recommended = new Set(recommendedRoles.value.map((r) => r.toLowerCase()));
     // 推荐位置按 API 返回顺序（通常按出场率降序）
     const result: RoleInfo[] = [];
     // 先加推荐位置（保持 API 顺序）
@@ -85,12 +78,6 @@ export function useRuneBuilder() {
     return result;
   });
 
-  const selectedRune = computed<RuneBuild | null>(() => {
-    if (!buildConfig.value?.runeBuilds?.length) return null;
-    const idx = Math.min(selectedRuneIndex.value, buildConfig.value.runeBuilds.length - 1);
-    return buildConfig.value.runeBuilds[idx] ?? null;
-  });
-
   const selectedItem = computed<ItemBuild | null>(() => {
     if (!buildConfig.value?.itemBuilds?.length) return null;
     const idx = Math.min(selectedItemIndex.value, buildConfig.value.itemBuilds.length - 1);
@@ -99,9 +86,12 @@ export function useRuneBuilder() {
 
   const sourceLabel = computed(() => {
     switch (buildConfig.value?.dataSource) {
-      case 'opgg': return 'OP.GG 热门';
-      case 'qq101': return '101.qq.com 国服';
-      default: return '未知';
+      case 'opgg':
+        return 'OP.GG 热门';
+      case 'qq101':
+        return '101.qq.com 国服';
+      default:
+        return '未知';
     }
   });
 
@@ -115,8 +105,6 @@ export function useRuneBuilder() {
 
   /** 从构建数据更新本地状态 */
   function applyBuildConfig(builds: ChampionBuilds) {
-    // 如果有完整的 18 级加点顺序（长度 > 3），直接使用
-    // 否则尝试从 skillPriority 派生（但无法生成完整 18 级顺序）
     const fullSkillOrder = builds.skillOrder ?? [];
     // skillPriority: 优先级顺序，如 ["Q","E","W"]
     let priority = builds.skillPriority ?? [];
@@ -131,8 +119,11 @@ export function useRuneBuilder() {
       role: builds.role,
       patch: builds.patch,
       dataSource: builds.dataSource,
-      runeBuilds: builds.runeBuilds ?? [],
+      runeBuilds: [...(builds.runeBuilds ?? [])].sort(
+        (a, b) => b.winRate - a.winRate || b.sampleSize - a.sampleSize || b.pickRate - a.pickRate,
+      ),
       itemBuilds: builds.itemBuilds ?? [],
+      laterItems: builds.laterItems ?? [],
       skillOrder: fullSkillOrder.length > 3 ? fullSkillOrder : [],
       skillPriority: priority,
     };
@@ -143,14 +134,17 @@ export function useRuneBuilder() {
   async function fetchBuilds(championId: number, role?: string) {
     if (championId <= 0) return;
 
+    const id = ++requestId;
+    switchingRole.value = false;
+    refreshing.value = false;
     currentChampionId.value = championId;
     loading.value = true;
     error.value = null;
-    selectedRuneIndex.value = 0;
     selectedItemIndex.value = 0;
 
     try {
       const builds: ChampionBuilds = await window.electronAPI.getChampionBuilds(championId, role);
+      if (id !== requestId) return;
       if (builds) {
         applyBuildConfig(builds);
 
@@ -167,10 +161,11 @@ export function useRuneBuilder() {
         error.value = '暂无构建数据';
       }
     } catch {
+      if (id !== requestId) return;
       buildConfig.value = null;
       error.value = '获取构建数据失败';
     } finally {
-      loading.value = false;
+      if (id === requestId) loading.value = false;
     }
   }
 
@@ -178,8 +173,9 @@ export function useRuneBuilder() {
   async function switchRole(role: string) {
     if (!currentChampionId.value || role === currentRole.value) return;
 
+    const id = ++requestId;
+    refreshing.value = false;
     switchingRole.value = true;
-    selectedRuneIndex.value = 0;
     selectedItemIndex.value = 0;
     error.value = null;
 
@@ -191,6 +187,7 @@ export function useRuneBuilder() {
         currentChampionId.value,
         role,
       );
+      if (id !== requestId) return;
       if (builds) {
         applyBuildConfig(builds);
         // 更新推荐位置：优先使用新返回的完整列表，否则保持之前的列表
@@ -203,7 +200,8 @@ export function useRuneBuilder() {
         availableRoles.value = [...ALL_ROLES];
 
         // 如果返回的数据没有符文和出装（非常规位置可能无数据），给出提示但不清空
-        const hasRealData = (builds.runeBuilds?.length ?? 0) > 0 || (builds.itemBuilds?.length ?? 0) > 0;
+        const hasRealData =
+          (builds.runeBuilds?.length ?? 0) > 0 || (builds.itemBuilds?.length ?? 0) > 0;
         if (!hasRealData) {
           error.value = `该英雄在「${roleLabel(role)}」位置暂无足够数据`;
         }
@@ -211,24 +209,32 @@ export function useRuneBuilder() {
         error.value = `该英雄暂无「${roleLabel(role)}」位置的数据`;
       }
     } catch {
+      if (id !== requestId) return;
       error.value = `切换到「${roleLabel(role)}」位置失败`;
     } finally {
-      switchingRole.value = false;
+      if (id === requestId) switchingRole.value = false;
     }
   }
 
   /** 位置中文名（内部辅助） */
   function roleLabel(role: string): string {
     const map: Record<string, string> = {
-      top: '上单', jungle: '打野', mid: '中单', middle: '中单',
-      adc: 'ADC', bottom: 'ADC', support: '辅助', utility: '辅助',
+      top: '上单',
+      jungle: '打野',
+      mid: '中单',
+      middle: '中单',
+      adc: 'ADC',
+      bottom: 'ADC',
+      support: '辅助',
+      utility: '辅助',
     };
     return map[role.toLowerCase()] ?? role;
   }
 
   /** 强制刷新当前英雄的构建数据（清除缓存） */
   async function refreshBuilds() {
-    if (!currentChampionId.value) return;
+    if (!currentChampionId.value || switchingRole.value || refreshing.value) return;
+    const id = ++requestId;
     const champId = currentChampionId.value;
 
     refreshing.value = true;
@@ -236,65 +242,63 @@ export function useRuneBuilder() {
 
     try {
       await window.electronAPI.refreshChampionBuilds(champId);
-      const builds: ChampionBuilds = await window.electronAPI.getChampionBuilds(champId, currentRole.value || undefined);
+      if (id !== requestId) return;
+      const builds: ChampionBuilds = await window.electronAPI.getChampionBuilds(
+        champId,
+        currentRole.value || undefined,
+      );
+      if (id !== requestId) return;
       if (builds) {
         applyBuildConfig(builds);
-        selectedRuneIndex.value = 0;
         selectedItemIndex.value = 0;
       } else {
         error.value = '暂无构建数据';
       }
-    } catch (e) {
-      console.error('刷新数据失败:', e);
+    } catch {
+      if (id !== requestId) return;
       error.value = '刷新数据失败，请稍后重试';
     } finally {
-      refreshing.value = false;
+      if (id === requestId) refreshing.value = false;
     }
   }
 
-  /** 一键应用符文到客户端 */
-  async function applyRune(rune?: RuneBuild) {
-    const r = rune ?? selectedRune.value;
-    if (!r || !buildConfig.value) return;
+  function clearChampion() {
+    requestId++;
+    currentChampionId.value = null;
+    buildConfig.value = null;
+    error.value = null;
+    loading.value = refreshing.value = switchingRole.value = false;
+  }
 
+  /** 始终应用当前点击的完整方案，反馈只显示在对应行。 */
+  async function applyRune(rune: RuneBuild) {
+    const config = buildConfig.value;
+    if (!config || applying.value || switchingRole.value || !config.runeBuilds.includes(rune))
+      return;
+    clearTimeout(feedbackTimeout);
+    targetRune.value = rune;
     applying.value = true;
     applySuccess.value = false;
     applyError.value = null;
 
     try {
-      const pageName = `${buildConfig.value.championName} - ${r.name}`;
-
       await window.electronAPI.applyPerksPage({
-        name: pageName,
-        primaryStyleId: r.primaryTree,
-        subStyleId: r.secondaryTree,
-        selectedPerkIds: [...r.primaryPerks, ...r.secondaryPerks, ...r.statShards],
+        name: `${config.championName} - ${rune.name}`,
+        primaryStyleId: rune.primaryTree,
+        subStyleId: rune.secondaryTree,
+        selectedPerkIds: [...rune.primaryPerks, ...rune.secondaryPerks, ...rune.statShards],
       });
-
       applySuccess.value = true;
-
-      // 3 秒后重置成功状态
-      setTimeout(() => {
-        applySuccess.value = false;
-      }, 3000);
     } catch {
       applyError.value = '应用符文失败，请确保客户端已连接';
-      setTimeout(() => {
-        applyError.value = null;
-      }, 3000);
     } finally {
       applying.value = false;
+      feedbackTimeout = setTimeout(() => {
+        targetRune.value = null;
+        applySuccess.value = false;
+        applyError.value = null;
+      }, 3000);
     }
-  }
-
-  /** 获取符文树信息 */
-  function getRuneTreeInfo(treeId: number) {
-    return RUNE_TREE_MAP[treeId] ?? { name: `#${treeId}`, color: '#888' };
-  }
-
-  /** 选择符文配置 */
-  function selectRune(index: number) {
-    selectedRuneIndex.value = index;
   }
 
   /** 选择装备配置 */
@@ -310,9 +314,8 @@ export function useRuneBuilder() {
     applying,
     applySuccess,
     applyError,
-    selectedRuneIndex,
+    targetRune,
     selectedItemIndex,
-    selectedRune,
     selectedItem,
     sourceLabel,
     hasData,
@@ -328,8 +331,7 @@ export function useRuneBuilder() {
     switchRole,
     refreshBuilds,
     applyRune,
-    getRuneTreeInfo,
-    selectRune,
+    clearChampion,
     selectItem,
   };
 }

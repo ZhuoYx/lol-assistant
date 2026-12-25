@@ -156,7 +156,7 @@
 <script setup lang="ts">
 import PageHeader from '@/components/common/PageHeader.vue';
 import { computed } from 'vue';
-import { useRouter } from 'vue-router';
+import { useSummonerDrawerStore } from '@/stores/summoner-drawer';
 import { useAppStore, useSummonerStore } from '@/stores';
 import { useLiveGameStore } from '@/stores/live-game';
 import { useLiveGame } from '@/composables/useLiveGame';
@@ -171,7 +171,7 @@ import MayhemAugmentPanel from '@/components/aram/MayhemAugmentPanel.vue';
 const appStore = useAppStore();
 const summonerStore = useSummonerStore();
 const liveGameStore = useLiveGameStore();
-const router = useRouter();
+const drawer = useSummonerDrawerStore();
 
 const { analysis, loading, error, refreshing, analyze } = useLiveGame();
 
@@ -192,10 +192,8 @@ const champSelectChatId = computed(() =>
 );
 
 function handlePlayerClick(puuid: string) {
-  router.push({
-    path: '/',
-    query: { puuid },
-  });
+  const player = analysis.value?.teams.flatMap((team) => team.players).find((p) => p.puuid === puuid);
+  drawer.open(puuid, player);
 }
 
 const myPlayer = computed(() => {

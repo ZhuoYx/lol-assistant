@@ -212,6 +212,7 @@
               </footer>
             </main>
           </div>
+          <SummonerDrawer v-if="!inTft" />
         </n-dialog-provider>
       </n-notification-provider>
     </n-message-provider>
@@ -219,7 +220,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, nextTick, onMounted, onUnmounted, watch } from 'vue';
+import { computed, defineAsyncComponent, ref, nextTick, onMounted, onUnmounted, watch } from 'vue';
 import { tftMenu } from '@/router';
 import { useRoute, useRouter } from 'vue-router';
 import {
@@ -234,6 +235,7 @@ import {
 } from 'naive-ui';
 import { lightThemeOverrides, darkThemeOverrides } from '@/styles/theme';
 import { useAppStore, useSummonerStore } from '@/stores';
+import { canInspectPlayer, useSummonerDrawerStore } from '@/stores/summoner-drawer';
 import { useLCU } from '@/composables/useLCU';
 import { useGameNotification } from '@/composables/useGameNotification';
 import { wallpapers } from '@/styles/wallpapers';
@@ -241,6 +243,8 @@ import poroIcon from '@/assets/poro-companion.png';
 
 const appStore = useAppStore();
 const summonerStore = useSummonerStore();
+const drawer = useSummonerDrawerStore();
+const SummonerDrawer = defineAsyncComponent(() => import('@/components/summoner/SummonerDrawer.vue'));
 const route = useRoute();
 const router = useRouter();
 
@@ -276,7 +280,7 @@ function switchGame(tft: boolean) {
   }
 }
 const recommendationPage = computed(() =>
-  ['/rune-builder', '/draft-assistant', '/live-game', '/champion-ranking'].includes(route.path),
+  ['/rune-builder', '/live-game', '/champion-ranking'].includes(route.path),
 );
 const wallpaperStyle = computed(() => {
   const selected = wallpapers.find((w) => w.id === appStore.wallpaper);
@@ -289,6 +293,13 @@ const searchFocused = ref(false);
 const searchLoading = ref(false);
 const searchError = ref('');
 const searchInputRef = ref<HTMLInputElement | null>(null);
+let searchId = 0;
+
+watch([currentRoute, () => appStore.isConnected], () => {
+  searchId++;
+  searchLoading.value = false;
+  drawer.close();
+});
 
 function onSearchBlur() {
   setTimeout(() => {
@@ -297,9 +308,11 @@ function onSearchBlur() {
   }, 200);
 }
 
-async function handleSearch() {
+async function handleSearch(event: KeyboardEvent) {
+  if (event.isComposing) return;
   const query = searchQuery.value.trim();
   if (!query) return;
+  const id = ++searchId;
   searchLoading.value = true;
   searchError.value = '';
 
@@ -310,17 +323,17 @@ async function handleSearch() {
       ? await window.electronAPI.getSummonerById(query)
       : await window.electronAPI.searchSummoner(query);
 
-    if (inTft.value) return;
-    if (summoner && summoner.puuid) {
+    if (id !== searchId || inTft.value || query !== searchQuery.value.trim()) return;
+    if (summoner && canInspectPlayer(summoner.puuid)) {
       searchQuery.value = '';
-      router.push({ path: '/', query: { puuid: summoner.puuid } });
+      drawer.open(summoner.puuid, summoner);
     } else {
       searchError.value = '未找到该召唤师';
     }
   } catch {
-    searchError.value = '搜索失败，请检查名称格式';
+    if (id === searchId) searchError.value = '搜索失败，请检查名称格式';
   } finally {
-    searchLoading.value = false;
+    if (id === searchId) searchLoading.value = false;
   }
 }
 

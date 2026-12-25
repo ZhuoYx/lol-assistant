@@ -1,432 +1,309 @@
 <template>
   <div class="item-build glass-panel">
-    <!-- Header: selector for multiple item builds -->
-    <div class="item-header">
-      <h3 class="section-title">出装推荐</h3>
-      <div v-if="itemBuilds.length > 1" class="item-selector-wrap">
-        <select
-          class="item-selector"
-          aria-label="出装方案"
-          :value="selectedIndex"
-          @change="$emit('select', Number(($event.target as HTMLSelectElement).value))"
-        >
-          <option v-for="(build, idx) in itemBuilds" :key="idx" :value="idx">
-            {{ build.name || `配置 ${idx + 1}` }}
-            {{ build.winRate ? `(${formatPercent(build.winRate)})` : '' }}
-          </option>
-        </select>
-        <svg
-          class="selector-arrow"
-          width="12"
-          height="12"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2.5"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <polyline points="6 9 12 15 18 9" />
-        </svg>
-      </div>
-    </div>
+    <header class="item-header">
+      <h3>出装推荐</h3>
+      <n-select
+        v-if="itemBuilds.length > 1"
+        class="item-selector"
+        aria-label="切换核心出装"
+        size="small"
+        :value="buildIndex"
+        :options="buildOptions"
+        :consistent-menu-width="false"
+        @update:value="$emit('select', $event)"
+      />
+    </header>
 
-    <!-- Empty state -->
-    <div v-if="itemBuilds.length === 0" class="item-empty">
-      <span class="empty-text">暂无出装数据</span>
-    </div>
-
-    <!-- Item content -->
-    <div v-else-if="currentBuild" class="item-content">
-      <!-- Stats bar -->
-      <div class="build-stats">
-        <div class="stat-item">
-          <span class="stat-label">胜率</span>
-          <span class="stat-value win-rate">{{ formatPercent(currentBuild.winRate) }}</span>
-        </div>
-        <div class="stat-divider" />
-        <div class="stat-item">
-          <span class="stat-label">使用率</span>
-          <span class="stat-value">{{ formatPercent(currentBuild.pickRate) }}</span>
-        </div>
-        <div class="stat-divider" />
-        <div class="stat-item">
-          <span class="stat-label">样本</span>
-          <span class="stat-value">{{ formatSample(currentBuild.sampleSize) }}</span>
-        </div>
-      </div>
-
-      <!-- Starting items -->
-      <div class="build-section">
-        <div class="section-label">
-          <span class="label-text">出门装</span>
-          <span class="label-line" />
-        </div>
-        <div class="items-row">
-          <div
-            v-for="itemId in currentBuild.startingItems"
-            :key="itemId"
-            class="item-slot"
-            :title="getItemName(itemId)"
-          >
-            <div class="item-icon starting">
-              <img
-                v-if="getItemImgUrl(itemId)"
-                class="item-img"
-                v-cached-src="getItemImgUrl(itemId)"
-                :alt="getItemName(itemId)"
-                @error="(e: Event) => ((e.target as HTMLImageElement).style.display = 'none')"
-              />
-              <span v-else class="item-id">{{ itemId }}</span>
-            </div>
+    <p v-if="!currentBuild && !groups.length" class="item-empty">暂无出装数据</p>
+    <div v-else class="item-content">
+      <template v-if="currentBuild">
+        <div class="early-items">
+          <div class="starting">
+            <span>出门装</span>
+            <BuildItem
+              v-for="(id, index) in currentBuild.startingItems"
+              :key="`${id}-${index}`"
+              :item-id="id"
+              :name="itemName(id)"
+            />
+            <span v-if="!currentBuild.startingItems.length">—</span>
           </div>
-          <div v-if="currentBuild.startingItems.length === 0" class="no-items">—</div>
+          <div v-if="currentBuild.boots" class="boots">
+            <span>鞋子</span>
+            <BuildItem
+              :key="currentBuild.boots"
+              :item-id="currentBuild.boots"
+              :name="itemName(currentBuild.boots)"
+              show-name
+            />
+          </div>
         </div>
-      </div>
 
-      <!-- Core items -->
-      <div class="build-section">
-        <div class="section-label">
-          <span class="label-text">核心装备</span>
-          <span class="label-line" />
-        </div>
-        <div class="items-row core">
-          <template v-for="(itemId, idx) in currentBuild.items" :key="itemId">
-            <div class="item-slot" :title="getItemName(itemId)">
-              <div class="item-icon core">
-                <img
-                  v-if="getItemImgUrl(itemId)"
-                  class="item-img"
-                  v-cached-src="getItemImgUrl(itemId)"
-                  :alt="getItemName(itemId)"
-                  @error="(e: Event) => ((e.target as HTMLImageElement).style.display = 'none')"
-                />
-                <span v-else class="item-id">{{ itemId }}</span>
-              </div>
-            </div>
-            <svg
-              v-if="idx < currentBuild.items.length - 1"
-              class="arrow-icon"
-              width="12"
-              height="12"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
+        <section>
+          <h4>核心装备</h4>
+          <div class="core">
+            <div
+              v-for="(id, index) in currentBuild.items"
+              :key="`${id}-${index}`"
+              class="core-item"
             >
-              <polyline points="9 18 15 12 9 6" />
-            </svg>
-          </template>
-          <div v-if="currentBuild.items.length === 0" class="no-items">—</div>
-        </div>
-      </div>
-
-      <!-- Boots -->
-      <div v-if="currentBuild.boots" class="build-section">
-        <div class="section-label">
-          <span class="label-text">鞋子</span>
-          <span class="label-line" />
-        </div>
-        <div class="items-row">
-          <div class="item-slot" :title="getItemName(currentBuild.boots)">
-            <div class="item-icon boots">
-              <img
-                v-if="getItemImgUrl(currentBuild.boots)"
-                class="item-img"
-                v-cached-src="getItemImgUrl(currentBuild.boots)"
-                :alt="getItemName(currentBuild.boots)"
-                @error="(e: Event) => ((e.target as HTMLImageElement).style.display = 'none')"
-              />
-              <span v-else class="item-id">{{ currentBuild.boots }}</span>
+              <BuildItem :item-id="id" :name="itemName(id)" show-name />
             </div>
+            <span v-if="!currentBuild.items.length">—</span>
+          </div>
+          <div class="stats">
+            <span
+              >胜率 <strong>{{ percent(currentBuild.winRate) }}</strong></span
+            >
+            <span
+              >登场率 <b>{{ percent(currentBuild.pickRate) }}</b></span
+            >
+            <span v-if="currentBuild.sampleSize > 0">
+              样本 <b>{{ currentBuild.sampleSize.toLocaleString('zh-CN') }} 场</b>
+            </span>
+          </div>
+        </section>
+      </template>
+
+      <section v-if="groups.length" class="later">
+        <div class="later-heading">
+          <h4>后续备选</h4>
+          <span>
+            {{ groups.some((g) => g.slot !== 'other') ? '各位置独立统计' : '未提供购买顺序' }}
+            · 胜率{{ hasSamples ? ' / 场次' : hasPickRates ? ' / 登场率' : '' }}
+          </span>
+        </div>
+        <div v-for="group in groups" :key="group.slot" class="later-row">
+          <span>{{ group.slot === 'other' ? '其他' : `第 ${group.slot} 件` }}</span>
+          <div class="candidates">
+            <BuildItem
+              v-for="option in group.options"
+              :key="option.itemId"
+              :item-id="option.itemId"
+              :name="itemName(option.itemId)"
+              :caption="percent(option.winRate)"
+              :note="
+                hasSamples
+                  ? sampleLabel(option.sampleSize)
+                  : hasPickRates
+                    ? percent(option.pickRate)
+                    : undefined
+              "
+              :details="itemDetails(option)"
+            />
           </div>
         </div>
-      </div>
+      </section>
+      <p v-else class="item-note">当前方案暂无其他装备推荐</p>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue';
-import type { ItemBuild } from '@lol-assistant/shared';
-import { ITEM_ID_MAP, getItemIconUrl } from '@lol-assistant/shared';
-
-const DDRAGON_VERSION = '16.5.1';
+import { NSelect } from 'naive-ui';
+import { getItemNameById, type ItemBuild, type LaterItemGroup } from '@lol-assistant/shared';
+import BuildItem from './BuildItem.vue';
 
 const props = withDefaults(
   defineProps<{
     itemBuilds: ItemBuild[];
     selectedIndex?: number;
+    laterItems?: LaterItemGroup[];
   }>(),
-  {
-    selectedIndex: 0,
-  },
+  { selectedIndex: 0, laterItems: () => [] },
+);
+defineEmits<{ select: [index: number] }>();
+
+const buildIndex = computed(() => Math.min(props.selectedIndex, props.itemBuilds.length - 1));
+const currentBuild = computed(() => props.itemBuilds[buildIndex.value]);
+const buildOptions = computed(() =>
+  props.itemBuilds.map((build, value) => ({
+    value,
+    label: `${build.items.map(itemName).join(' › ') || build.name} · ${percent(build.winRate)}`,
+  })),
 );
 
-defineEmits<{
-  (e: 'select', index: number): void;
-}>();
-
-const currentBuild = computed(() => {
-  const idx = Math.min(props.selectedIndex, props.itemBuilds.length - 1);
-  return props.itemBuilds[idx] ?? null;
+const groups = computed(() => {
+  const build = currentBuild.value;
+  const owned = new Set(build ? [...build.items, ...build.startingItems, build.boots] : []);
+  return props.laterItems
+    .map(({ slot, options }) => ({
+      slot,
+      options: options.filter(({ itemId }) => !owned.has(itemId)),
+    }))
+    .filter((group) => group.options.length);
 });
+const hasPickRates = computed(() =>
+  groups.value.some((group) => group.options.some((item) => item.pickRate != null)),
+);
+const hasSamples = computed(() =>
+  groups.value.some((group) => group.options.some((item) => item.sampleSize != null)),
+);
 
-function getItemName(id: number): string {
-  return ITEM_ID_MAP[id] ?? '';
+function sampleLabel(value?: number): string {
+  if (value == null) return '—';
+  return value >= 10000
+    ? `${(value / 10000).toFixed(1)}万场`
+    : `${value.toLocaleString('zh-CN')} 场`;
 }
 
-function getItemImgUrl(id: number): string {
-  if (!id || id <= 0) return '';
-  return getItemIconUrl(id, DDRAGON_VERSION);
+function itemName(id: number): string {
+  const name = getItemNameById(id);
+  return name && name !== 'Unknown' ? name : `装备 #${id}`;
 }
 
-function formatPercent(v: number): string {
-  if (!v) return '—';
-  // 值大于1视为已经是百分比（如 52.3），否则视为小数（如 0.523）
-  const pct = v > 1 ? v : v * 100;
-  return `${pct.toFixed(1)}%`;
+function percent(value?: number): string {
+  if (value == null || !Number.isFinite(value)) return '—';
+  if (value > 0 && value < 0.0001) return '<0.01%';
+  return `${(value * 100).toFixed(value > 0 && value < 0.01 ? 2 : 1)}%`;
 }
 
-function formatSample(v: number): string {
-  if (!v) return '—';
-  if (v >= 10000) return `${(v / 10000).toFixed(1)}万`;
-  if (v >= 1000) return `${(v / 1000).toFixed(1)}k`;
-  return String(v);
+function itemDetails(item: LaterItemGroup['options'][number]): string {
+  return [
+    item.pickRate != null && `登场率 ${percent(item.pickRate)}`,
+    item.winRate != null && `胜率 ${percent(item.winRate)}`,
+    item.sampleSize != null && `样本 ${item.sampleSize.toLocaleString('zh-CN')} 场`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
 </script>
 
 <style scoped>
 .item-build {
   overflow: hidden;
-  min-width: 0; /* 防止 grid 子项溢出 */
-  display: flex;
-  flex-direction: column;
+  container-type: inline-size;
 }
-
-.item-header {
+.item-header,
+.later-heading,
+.early-items {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
-  border-bottom: 1px solid var(--color-border-light);
-  min-width: 0;
+  gap: var(--space-3);
 }
-
-.section-title {
+.item-header {
+  padding: 10px var(--space-4);
+  min-height: 50px;
+  border-bottom: 1px solid var(--color-border-light);
+}
+.item-header h3 {
   font-size: var(--text-md);
   font-weight: var(--font-semibold);
-  color: var(--color-text-primary);
-  letter-spacing: -0.2px;
   flex-shrink: 0;
 }
-
-.item-selector-wrap {
-  position: relative;
-  display: flex;
-  align-items: center;
-  min-width: 0;
-}
-
 .item-selector {
-  appearance: none;
-  -webkit-appearance: none;
-  background-color: var(--color-bg-secondary);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  padding: 4px 28px 4px 10px;
-  font-size: 11px;
-  font-weight: var(--font-medium);
-  color: var(--color-text-primary);
-  cursor: pointer;
-  outline: none;
-  font-family: var(--font-family);
-  transition: all var(--transition-fast);
-  max-width: 180px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  max-width: 330px;
 }
-
-.item-selector:hover {
-  border-color: var(--color-accent);
-}
-
-.item-selector:focus {
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 2px rgba(0, 113, 227, 0.12);
-}
-
-.selector-arrow {
-  position: absolute;
-  right: 8px;
-  pointer-events: none;
-  color: var(--color-text-tertiary);
-}
-
-.item-empty {
-  padding: var(--space-10) var(--space-4);
+.item-empty,
+.item-note {
+  padding: var(--space-4);
   text-align: center;
-}
-
-.empty-text {
+  color: var(--color-text-secondary);
   font-size: var(--text-sm);
-  color: var(--color-text-placeholder);
 }
-
-/* Stats */
-.build-stats {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  background-color: var(--color-bg-secondary);
-}
-
-.stat-item {
+.item-content {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 1px;
-}
-
-.stat-label {
-  font-size: 9px;
-  color: var(--color-text-tertiary);
-  text-transform: uppercase;
-  letter-spacing: 0.3px;
-}
-
-.stat-value {
-  font-size: var(--text-xs);
-  font-weight: var(--font-semibold);
-  color: var(--color-text-primary);
-  font-family: var(--font-mono);
-}
-
-.stat-value.win-rate {
-  color: var(--color-win-text);
-}
-
-.stat-divider {
-  width: 1px;
-  height: 20px;
-  background-color: var(--color-border);
-  flex-shrink: 0;
-}
-
-/* Build sections */
-.item-content {
   padding: var(--space-3) var(--space-4) var(--space-4);
-  flex: 1;
+  gap: var(--space-3);
+  font-size: var(--text-xs);
 }
-
-.build-section {
-  margin-top: var(--space-3);
+.early-items,
+.later-heading,
+.starting,
+.stats {
+  flex-wrap: wrap;
 }
-
-.build-section:first-child {
-  margin-top: var(--space-2);
-}
-
-.section-label {
+.starting,
+.boots {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  margin-bottom: var(--space-2);
+  gap: 6px;
+  min-width: 0;
+  --item-direction: row;
 }
-
-.label-text {
-  font-size: 10px;
-  font-weight: var(--font-medium);
-  color: var(--color-text-tertiary);
-  text-transform: uppercase;
-  letter-spacing: 0.3px;
+.starting > span,
+.boots > span,
+.later-row > span {
+  color: var(--color-text-secondary);
   white-space: nowrap;
 }
-
-.label-line {
-  flex: 1;
-  height: 1px;
-  background-color: var(--color-border-light);
+.boots {
+  --item-border: var(--color-accent);
 }
-
-.items-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
-.items-row.core {
-  gap: var(--space-1);
-}
-
-.item-slot {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 0;
-}
-
-.item-icon {
-  width: 36px;
-  height: 36px;
-  border-radius: var(--radius-md);
-  background: linear-gradient(135deg, var(--color-bg-tertiary), var(--color-bg-secondary));
-  border: 1.5px solid var(--color-border);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: all var(--transition-fast);
-  flex-shrink: 0;
-}
-
-.item-icon.core {
-  width: 38px;
-  height: 38px;
-  border-radius: var(--radius-lg);
-  border-color: var(--color-gold);
-  border-width: 1.5px;
-}
-
-.item-icon.starting {
-  width: 32px;
-  height: 32px;
-}
-
-.item-icon.boots {
-  width: 36px;
-  height: 36px;
-  border-color: var(--color-accent);
-  border-style: dashed;
-}
-
-.item-id {
-  font-size: 8px;
-  font-family: var(--font-mono);
-  color: var(--color-text-tertiary);
-}
-
-.item-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  border-radius: inherit;
-}
-
-.arrow-icon {
-  color: var(--color-text-placeholder);
-  flex-shrink: 0;
-}
-
-.no-items {
+.item-content h4 {
+  color: var(--color-text-primary);
   font-size: var(--text-sm);
-  color: var(--color-text-placeholder);
+  font-weight: var(--font-semibold);
+}
+.core {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  align-items: start;
+  margin: 8px 0;
+  gap: 14px;
+  --item-size: 42px;
+  --item-border: var(--color-gold);
+}
+.core-item {
+  position: relative;
+  min-width: 0;
+}
+.core-item + .core-item::before {
+  content: '›';
+  position: absolute;
+  left: -7px;
+  transform: translateX(-50%);
+  line-height: var(--item-size);
+  color: var(--color-text-tertiary);
+  font-size: 20px;
+}
+.stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-evenly;
+  gap: 4px 10px;
+  padding: 8px;
+  font-variant-numeric: tabular-nums;
+  background-color: var(--color-bg-secondary);
+  border-radius: var(--radius-md);
+}
+.stats strong {
+  color: var(--color-win-text);
+}
+.later {
+  display: grid;
+  gap: 8px;
+  border-top: 1px solid var(--color-border-light);
+  padding-top: 10px;
+}
+.later-heading {
+  gap: 4px 8px;
+  color: var(--color-text-secondary);
+}
+.later-row {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+}
+.candidates {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px 4px;
+  --item-size: 34px;
+}
+@container (max-width: 350px) {
+  .candidates {
+    grid-template-columns: repeat(auto-fit, minmax(46px, 1fr));
+  }
+  .item-header,
+  .item-content {
+    padding-inline: 10px;
+  }
 }
 </style>

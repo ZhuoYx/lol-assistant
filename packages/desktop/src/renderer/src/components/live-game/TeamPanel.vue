@@ -61,7 +61,7 @@
         :key="player.puuid || index"
         :player="player"
         :is-me="player.puuid === myPuuid"
-        :clickable="!!player.puuid"
+        :clickable="canInspectPlayer(player.puuid)"
         :can-share="canShare"
         :champ-select-chat-id="champSelectChatId"
         :premade-groups="team.premadeGroups"
@@ -75,6 +75,7 @@
 import { computed } from 'vue';
 import type { LiveGameTeam } from '@lol-assistant/shared';
 import LiveGamePlayerCard from './LiveGamePlayerCard.vue';
+import { canInspectPlayer } from '@/stores/summoner-drawer';
 
 const props = defineProps<{
   team: LiveGameTeam;

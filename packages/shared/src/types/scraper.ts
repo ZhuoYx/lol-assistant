@@ -28,6 +28,8 @@ export interface ChampionBuilds {
   dataSource: ChampionDataSource;
   runeBuilds: RuneBuild[];
   itemBuilds: ItemBuild[];
+  /** 此英雄在当前分路的统计，独立于单个核心三件套。 */
+  laterItems?: LaterItemGroup[];
   skillOrder: string[];
   /** 技能优先级（如 ["Q","E","W"]，仅 3 个主/副/三） */
   skillPriority?: string[];
@@ -59,6 +61,18 @@ export interface ItemBuild {
   boots: number;
 }
 
+export interface LaterItemGroup {
+  /** 未给出购买顺序时只展示候选。 */
+  slot: 4 | 5 | 6 | 'other';
+  options: {
+    itemId: number;
+    /** 比例均为 0 到 1。 */
+    pickRate?: number;
+    winRate?: number;
+    sampleSize?: number;
+  }[];
+}
+
 /** 英雄克制关系 */
 export interface ChampionCounters {
   dataSource?: ChampionDataSource;
@@ -71,6 +85,7 @@ export interface ChampionCounters {
 /** 克制信息 */
 export interface CounterInfo {
   championId: number;
+  /** 该候选英雄对查询英雄的胜率，单位为百分数（0–100）。 */
   winRate: number;
   sampleSize: number;
 }

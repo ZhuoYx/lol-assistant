@@ -2,10 +2,10 @@
   <div class="skill-order-card glass-panel">
     <div class="skill-header">
       <h3 class="section-title">技能加点</h3>
-      <span class="skill-hint">推荐顺序</span>
+      <span v-if="hint" class="skill-hint">{{ hint }}</span>
     </div>
 
-    <div v-if="skillPriority.length === 0 && skillOrder.length === 0" class="skill-empty">
+    <div v-if="skillPriority.length === 0 && !order.length" class="skill-empty">
       <span class="empty-text">暂无技能数据</span>
     </div>
 
@@ -34,13 +34,17 @@
         </template>
       </div>
 
-      <!-- Full 1-18 level skill order table -->
-      <div v-if="skillOrder.length > 0" class="skill-table-wrap">
-        <div class="skill-table">
+      <div v-if="order.length" class="skill-table-wrap">
+        <div class="skill-table" :style="{ '--levels': order.length }">
           <!-- Level header row -->
           <div class="table-row level-row">
             <div class="table-cell label-cell">Lv</div>
-            <div v-for="lv in 18" :key="lv" class="table-cell level-cell">
+            <div
+              v-for="lv in order.length"
+              :key="lv"
+              class="table-cell level-cell"
+              :class="{ inferred: lv > skillOrder.length }"
+            >
               {{ lv }}
             </div>
           </div>
@@ -55,15 +59,15 @@
               {{ skillKey }}
             </div>
             <div
-              v-for="lv in 18"
-              :key="lv"
+              v-for="(key, index) in order"
+              :key="index"
               class="table-cell"
               :class="{
-                'active-cell': getSkillAtLevel(lv) === skillKey,
-                [skillColorClass(skillKey)]: getSkillAtLevel(lv) === skillKey,
+                'active-cell': key === skillKey,
+                inferred: index >= skillOrder.length,
               }"
             >
-              <span v-if="getSkillAtLevel(lv) === skillKey" class="cell-dot" />
+              <span v-if="key === skillKey" class="cell-dot" />
             </div>
           </div>
         </div>
@@ -73,8 +77,12 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue';
+import { resolveSkillOrder } from './skillOrder';
+
 const props = withDefaults(
   defineProps<{
+    championId: number;
     skillOrder: string[];
     skillPriority: string[];
   }>(),
@@ -83,6 +91,14 @@ const props = withDefaults(
     skillPriority: () => [],
   },
 );
+
+const order = computed(() => resolveSkillOrder(props.championId, props.skillOrder));
+const hint = computed(() => {
+  const length = order.value.length;
+  if (!length) return props.skillPriority.length ? '来源仅提供技能优先级' : '';
+  if (length > props.skillOrder.length) return '1–15 级来自数据源 · 16–18 级按技能上限推算';
+  return length < 18 ? `仅有前 ${length} 级加点数据` : '1–18 级推荐顺序';
+});
 
 function skillColorClass(skill: string): string {
   switch (skill.toUpperCase()) {
@@ -98,11 +114,6 @@ function skillColorClass(skill: string): string {
       return '';
   }
 }
-
-function getSkillAtLevel(level: number): string {
-  if (level < 1 || level > props.skillOrder.length) return '';
-  return (props.skillOrder[level - 1] ?? '').toUpperCase();
-}
 </script>
 
 <style scoped>
@@ -112,6 +123,8 @@ function getSkillAtLevel(level: number): string {
 
 .skill-header {
   display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
   align-items: center;
   justify-content: space-between;
   padding: var(--space-4) var(--space-5);
@@ -126,8 +139,8 @@ function getSkillAtLevel(level: number): string {
 }
 
 .skill-hint {
-  font-size: 10px;
-  color: var(--color-text-placeholder);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
   letter-spacing: 0.3px;
 }
 
@@ -151,7 +164,10 @@ function getSkillAtLevel(level: number): string {
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
-  margin-bottom: var(--space-4);
+}
+
+.skill-priority + .skill-table-wrap {
+  margin-top: var(--space-4);
 }
 
 .skill-badge {
@@ -211,9 +227,9 @@ function getSkillAtLevel(level: number): string {
 
 .skill-table {
   display: grid;
-  grid-template-columns: 32px repeat(18, minmax(26px, 1fr));
+  grid-template-columns: 32px repeat(var(--levels), minmax(26px, 1fr));
   gap: 1px;
-  min-width: 0;
+  min-width: calc(32px + 27px * var(--levels));
   background-color: var(--color-border-light);
   border-radius: var(--radius-md);
   overflow: hidden;
@@ -246,6 +262,12 @@ function getSkillAtLevel(level: number): string {
   font-weight: var(--font-medium);
 }
 
+.level-cell.inferred {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-weight: var(--font-bold);
+}
+
 .skill-label {
   font-weight: var(--font-bold);
 }
@@ -268,16 +290,16 @@ function getSkillAtLevel(level: number): string {
   position: relative;
 }
 
-.active-cell.skill-q {
+.skill-q .active-cell {
   background-color: rgba(59, 130, 246, 0.12);
 }
-.active-cell.skill-w {
+.skill-w .active-cell {
   background-color: rgba(34, 197, 94, 0.12);
 }
-.active-cell.skill-e {
+.skill-e .active-cell {
   background-color: rgba(168, 85, 247, 0.12);
 }
-.active-cell.skill-r {
+.skill-r .active-cell {
   background-color: rgba(245, 158, 11, 0.12);
 }
 
@@ -288,16 +310,22 @@ function getSkillAtLevel(level: number): string {
   flex-shrink: 0;
 }
 
-.active-cell.skill-q .cell-dot {
+.inferred .cell-dot {
+  width: 10px;
+  height: 10px;
+  mask-image: radial-gradient(circle, transparent 35%, black 42%);
+}
+
+.skill-q .cell-dot {
   background-color: #3b82f6;
 }
-.active-cell.skill-w .cell-dot {
+.skill-w .cell-dot {
   background-color: #22c55e;
 }
-.active-cell.skill-e .cell-dot {
+.skill-e .cell-dot {
   background-color: #a855f7;
 }
-.active-cell.skill-r .cell-dot {
+.skill-r .cell-dot {
   background-color: #f59e0b;
 }
 </style>

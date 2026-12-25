@@ -1,6 +1,5 @@
-import { onMounted, onUnmounted, ref, computed, watch, type Ref } from 'vue';
+import { onMounted, onUnmounted, ref, computed, watch } from 'vue';
 import { useAppStore } from '@/stores/app';
-import { useChampionStore } from '@/stores/champion';
 import type { ChampionCounters, CounterInfo, AramChampionTier } from '@lol-assistant/shared';
 import { CHAMPION_ID_MAP, CHAMPION_CN_NAME_MAP } from '@lol-assistant/shared';
 
@@ -16,6 +15,7 @@ export interface ChampSelectAction {
 export interface ChampSelectMember {
   cellId: number;
   championId: number;
+  championPickIntent?: number;
   summonerId: number;
   team: number; // 1 = 我方, 2 = 敌方
   assignedPosition: string; // "top" | "jungle" | "middle" | "bottom" | "utility" | ""
@@ -34,6 +34,25 @@ export interface ChampSelectSession {
   benchChampions?: Array<{ championId: number }>;
 }
 
+const roles: Record<string, string> = {
+  top: 'top',
+  jungle: 'jungle',
+  middle: 'mid',
+  mid: 'mid',
+  adc: 'adc',
+  bottom: 'adc',
+  utility: 'support',
+  support: 'support',
+};
+
+export function draftRole(position?: string) {
+  return roles[position?.toLowerCase() ?? ''];
+}
+
+function matchupKey(player: ChampSelectMember) {
+  return `${player.championId}/${draftRole(player.assignedPosition) ?? 'auto'}`;
+}
+
 /** 推荐数据 */
 export interface CounterRecommendation {
   championId: number;
@@ -50,12 +69,11 @@ export interface CounterRecommendation {
  */
 export function useDraftAssistant() {
   const appStore = useAppStore();
-  const championStore = useChampionStore();
 
   const session = ref<ChampSelectSession | null>(null);
   const loading = ref(false);
   const error = ref<string | null>(null);
-  const dataSource = ref<'opgg' | 'qq101' | null>(appStore.championDataSource);
+  const dataSource = computed(() => appStore.championDataSource);
   const dataVersion = ref<string | null>(null);
 
   // ARAM tier 数据
@@ -68,13 +86,16 @@ export function useDraftAssistant() {
   // Bench swap 状态
   const swappingChampionId = ref<number | null>(null);
 
-  // Counter data cache: championId -> ChampionCounters
-  const counterCache = ref<Map<number, ChampionCounters>>(new Map());
+  const counterCache = ref(new Map<string, ChampionCounters>());
+  let counterRequest = 0;
+  let tierRequest = 0;
 
   // Fetching states
   const fetchingCounters = ref(false);
 
   let unsubLCU: (() => void) | null = null;
+  let sessionGeneration = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
   // ─── Computed ──────────────────────────────────────────
 
@@ -106,14 +127,14 @@ export function useDraftAssistant() {
   /** 敌方已选英雄 */
   const enemyTeamPicks = computed<ChampSelectMember[]>(() => {
     if (!session.value) return [];
-    return session.value.theirTeam.filter((m) => m.championId > 0);
+    return (session.value.theirTeam ?? []).filter((m) => m.championId > 0);
   });
 
   /** 所有禁用英雄 ID 列表 */
   const bannedChampionIds = computed<number[]>(() => {
     if (!session.value) return [];
     const bans = session.value.bans;
-    return [...(bans.myTeamBans ?? []), ...(bans.theirTeamBans ?? [])].filter((id) => id > 0);
+    return [...(bans?.myTeamBans ?? []), ...(bans?.theirTeamBans ?? [])].filter((id) => id > 0);
   });
 
   /** 当前用户的 cellId */
@@ -127,60 +148,56 @@ export function useDraftAssistant() {
 
   /** 计时器阶段 */
   const timerPhase = computed(() => session.value?.timer?.phase ?? '');
-  const timeLeft = computed(() => Math.max(0, Math.floor((session.value?.timer?.adjustedTimeLeftInPhase ?? 0) / 1000)));
+  const timeLeft = computed(() =>
+    Math.max(0, Math.floor((session.value?.timer?.adjustedTimeLeftInPhase ?? 0) / 1000)),
+  );
 
-  /** 基于敌方已选英雄的克制推荐 */
+  const unavailable = computed(
+    () =>
+      new Set([
+        ...bannedChampionIds.value,
+        ...myTeamPicks.value.map((p) => p.championId),
+        ...enemyTeamPicks.value.map((p) => p.championId),
+      ]),
+  );
+
+  // 查询对象是敌方，两个分组展示的胜率始终属于我方可选的英雄。
   const counterRecommendations = computed<CounterRecommendation[]>(() => {
-    const enemyIds = enemyTeamPicks.value.map((m) => m.championId);
-    if (enemyIds.length === 0) return [];
-
-    const recs: CounterRecommendation[] = [];
-
-    for (const enemyId of enemyIds) {
-      const counters = counterCache.value.get(enemyId);
-      if (counters && counters.hardCounters?.length > 0) {
-        for (const counter of counters.hardCounters.slice(0, 3)) {
-          // Avoid duplicates and already picked/banned champions
-          const alreadyPicked = myTeamPicks.value.some((m) => m.championId === counter.championId);
-          const alreadyBanned = bannedChampionIds.value.includes(counter.championId);
-          const alreadyInRecs = recs.some((r) => r.championId === counter.championId);
-          if (!alreadyPicked && !alreadyBanned && !alreadyInRecs) {
-            // 统一 winRate 格式：确保是百分比值（OPGG 返回百分比，其他源可能返回小数）
-            const wr = counter.winRate > 1 ? counter.winRate : counter.winRate * 100;
-            recs.push({
-              championId: counter.championId,
-              championName: getChampName(counter.championId),
-              winRate: wr,
-              sampleSize: counter.sampleSize,
-              reason: `克制 ${getChampName(enemyId)}`,
-            });
-          }
-        }
-      }
-    }
-
-    return recs.slice(0, 8);
-  });
-
-  /** 敌方英雄的弱点/容易被克制列表 */
-  const enemyWeaknesses = computed(() => {
-    const enemyIds = enemyTeamPicks.value.map((m) => m.championId);
-    if (enemyIds.length === 0) return [];
-
-    const weaknesses: { championId: number; championName: string; easyMatchups: CounterInfo[] }[] = [];
-
-    for (const enemyId of enemyIds) {
-      const counters = counterCache.value.get(enemyId);
-      if (counters && counters.easyMatchups?.length > 0) {
-        weaknesses.push({
-          championId: enemyId,
-          championName: getChampName(enemyId),
-          easyMatchups: counters.easyMatchups.slice(0, 3),
+    const recs = new Map<number, CounterRecommendation>();
+    for (const enemy of enemyTeamPicks.value) {
+      const counters = counterCache.value.get(matchupKey(enemy));
+      if (!counters) continue;
+      const options = counters.hardCounters.filter((c) => !unavailable.value.has(c.championId));
+      for (const counter of options.slice(0, 3)) {
+        if ((recs.get(counter.championId)?.winRate ?? 0) >= counter.winRate) continue;
+        recs.set(counter.championId, {
+          ...counter,
+          championName: getChampName(counter.championId),
+          reason: `对阵 ${getChampName(enemy.championId)}`,
         });
       }
     }
+    return [...recs.values()]
+      .sort((a, b) => b.winRate - a.winRate || b.sampleSize - a.sampleSize)
+      .slice(0, 8);
+  });
 
-    return weaknesses;
+  const cautionMatchups = computed(() => {
+    const groups: { championId: number; championName: string; opponents: CounterInfo[] }[] = [];
+    for (const enemy of enemyTeamPicks.value) {
+      const counters = counterCache.value.get(matchupKey(enemy));
+      const opponents = counters?.easyMatchups
+        .filter((c) => !unavailable.value.has(c.championId))
+        .slice(0, 3);
+      if (opponents?.length) {
+        groups.push({
+          championId: enemy.championId,
+          championName: getChampName(enemy.championId),
+          opponents,
+        });
+      }
+    }
+    return groups;
   });
 
   // ─── Actions ──────────────────────────────────────────
@@ -197,10 +214,11 @@ export function useDraftAssistant() {
   /** 获取 ARAM Tier 列表数据 */
   async function fetchAramTierList() {
     if (aramTierMap.value.size > 0 || aramTierLoading.value) return;
+    const id = ++tierRequest;
     aramTierLoading.value = true;
     try {
       const tierList = await window.electronAPI.getAramTierList();
-      if (Array.isArray(tierList)) {
+      if (id === tierRequest && Array.isArray(tierList)) {
         const map = new Map<number, AramChampionTier>();
         for (const t of tierList) {
           map.set(t.championId, t);
@@ -210,7 +228,7 @@ export function useDraftAssistant() {
     } catch {
       // 静默失败
     } finally {
-      aramTierLoading.value = false;
+      if (id === tierRequest) aramTierLoading.value = false;
     }
   }
 
@@ -237,44 +255,41 @@ export function useDraftAssistant() {
     }
   }
 
-  async function fetchCountersForEnemy(championId: number, role?: string) {
-    const cacheKey = championId;
-    if (counterCache.value.has(cacheKey)) return;
-    try {
-      const counters = await window.electronAPI.getChampionCounters(championId, role);
-      if (counters) {
-        counterCache.value.set(cacheKey, counters);
-        // Track data source
-        dataSource.value = (counters as ChampionCounters & { dataSource?: string }).dataSource as 'opgg' | 'qq101' ?? appStore.championDataSource;
-      }
-    } catch {
-      error.value = '获取克制数据失败，请检查所选攻略来源后重试';
-    }
-  }
-
   async function fetchAllEnemyCounters() {
-    const enemyPicks = enemyTeamPicks.value;
-    if (enemyPicks.length === 0) return;
-
-    // 传递每个敌方英雄的位置信息
-    const POSITION_MAP: Record<string, string> = {
-      top: 'top', jungle: 'jungle', middle: 'mid', bottom: 'adc', utility: 'support',
-    };
-
-    fetchingCounters.value = true;
+    const id = ++counterRequest;
+    const source = dataSource.value;
+    const missing = enemyTeamPicks.value.filter(
+      (pick) => !counterCache.value.has(matchupKey(pick)),
+    );
     error.value = null;
-    await Promise.allSettled(
-      enemyPicks.map((m) => {
-        const role = m.assignedPosition ? POSITION_MAP[m.assignedPosition.toLowerCase()] : undefined;
-        return fetchCountersForEnemy(m.championId, role);
+    fetchingCounters.value = false;
+    if (!missing.length || isAram.value) return;
+    fetchingCounters.value = true;
+    await Promise.all(
+      missing.map(async (pick) => {
+        const role = draftRole(pick.assignedPosition);
+        try {
+          const counters = await window.electronAPI.getChampionCounters(pick.championId, role);
+          if (id !== counterRequest || dataSource.value !== source) return;
+          if (
+            counters?.championId !== pick.championId ||
+            (counters.dataSource && counters.dataSource !== source)
+          ) {
+            throw new Error('克制数据与所选英雄或来源不一致');
+          }
+          counterCache.value.set(matchupKey(pick), counters);
+        } catch {
+          if (id === counterRequest) error.value = '部分克制数据获取失败，请检查所选攻略来源后重试';
+        }
       }),
     );
-    fetchingCounters.value = false;
+    if (id === counterRequest) fetchingCounters.value = false;
   }
 
   function handleChampSelectEvent(event: unknown) {
     const evt = event as { uri?: string; eventType?: string; data?: unknown };
     if (evt.uri !== '/lol-champ-select/v1/session') return;
+    sessionGeneration++;
 
     if (evt.eventType === 'Delete') {
       // Champ select ended
@@ -298,39 +313,46 @@ export function useDraftAssistant() {
   }
 
   // Watch for ARAM mode -> fetch tier data + queue ID
-  watch(isAram, (val) => {
-    if (val) {
-      fetchAramTierList();
-      fetchCurrentQueueId();
-    }
-  }, { immediate: true });
-
-  // Watch for enemy picks changing -> fetch counters
   watch(
-    () => enemyTeamPicks.value.map((m) => m.championId).join(','),
-    () => {
+    isAram,
+    (val) => {
+      if (val) {
+        fetchAramTierList();
+        fetchCurrentQueueId();
+      }
+    },
+    { immediate: true },
+  );
+
+  watch(
+    [dataSource, () => enemyTeamPicks.value.map(matchupKey).join(','), isAram],
+    ([source], [previous]) => {
+      if (source !== previous) {
+        counterCache.value.clear();
+        tierRequest++;
+        aramTierLoading.value = false;
+        aramTierMap.value.clear();
+        if (isAram.value) fetchAramTierList();
+        fetchDataVersionInfo();
+      }
       fetchAllEnemyCounters();
     },
   );
 
-  // Also fetch data version info
   async function fetchDataVersionInfo() {
-    try {
-      const ver = await window.electronAPI.getScraperDataVersion();
-      if (ver) {
-        dataVersion.value = ver.patch;
-        dataSource.value = ver.source;
-      }
-    } catch {
-      dataSource.value = null;
-    }
+    const source = dataSource.value;
+    dataVersion.value = null;
+    const ver = await window.electronAPI.getScraperDataVersion().catch(() => null);
+    if (source === dataSource.value && ver?.source === source) dataVersion.value = ver.patch;
   }
 
   // 主动获取当前选人 session（解决页面打开时选人已在进行中的情况）
   async function fetchInitialSession() {
     if (appStore.gamePhase !== 'ChampSelect') return;
+    const generation = ++sessionGeneration;
     try {
       const data = await window.electronAPI.getChampSelectSession();
+      if (generation !== sessionGeneration || appStore.gamePhase !== 'ChampSelect') return;
       if (data && typeof data === 'object' && 'myTeam' in data) {
         session.value = data as ChampSelectSession;
       }
@@ -340,16 +362,21 @@ export function useDraftAssistant() {
   }
 
   // 监听 gamePhase 变化：进入 ChampSelect 时主动拉取 session
-  watch(() => appStore.gamePhase, (phase) => {
-    if (phase === 'ChampSelect' && !session.value) {
-      fetchInitialSession();
-    }
-    // 离开选人阶段时清理
-    if (phase !== 'ChampSelect') {
-      session.value = null;
-      counterCache.value.clear();
-    }
-  });
+  watch(
+    () => appStore.gamePhase,
+    (phase) => {
+      if (phase === 'ChampSelect' && !session.value) {
+        fetchInitialSession();
+      }
+      // 离开选人阶段时清理
+      if (phase !== 'ChampSelect') {
+        sessionGeneration++;
+        currentQueueId.value = 0;
+        session.value = null;
+        counterCache.value.clear();
+      }
+    },
+  );
 
   onMounted(() => {
     subscribe();
@@ -357,7 +384,7 @@ export function useDraftAssistant() {
     fetchInitialSession();
 
     // 延迟再试一次，防止 WebSocket 还未连接成功的情况
-    setTimeout(() => {
+    retryTimer = setTimeout(() => {
       if (appStore.gamePhase === 'ChampSelect' && !session.value) {
         fetchInitialSession();
       }
@@ -365,6 +392,9 @@ export function useDraftAssistant() {
   });
 
   onUnmounted(() => {
+    clearTimeout(retryTimer);
+    sessionGeneration++;
+    counterRequest++;
     unsubLCU?.();
     window.electronAPI.lcuUnsubscribe('/lol-champ-select/v1/session');
   });
@@ -386,7 +416,7 @@ export function useDraftAssistant() {
     timerPhase,
     timeLeft,
     counterRecommendations,
-    enemyWeaknesses,
+    cautionMatchups,
     fetchingCounters,
     dataSource,
     dataVersion,

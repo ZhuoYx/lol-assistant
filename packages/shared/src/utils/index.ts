@@ -1,5 +1,6 @@
 export * from './format';
 export * from './calculate';
+export * from './counter-matchups';
 export * from './cache';
 export * from './assets';
 export * from './match-highlights';

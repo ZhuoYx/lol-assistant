@@ -1,8 +1,13 @@
 <template>
   <div
     class="participant-row"
-    :class="{ 'is-me': isMe }"
-    @click="$emit('clickPlayer', participant.puuid)"
+    :class="{ 'is-me': isMe, inspectable }"
+    :tabindex="inspectable ? 0 : undefined"
+    :role="inspectable ? 'button' : undefined"
+    :aria-label="inspectable ? `查看 ${participant.summonerName} 的召唤师详情` : undefined"
+    @click="inspectable && $emit('clickPlayer', participant.puuid)"
+    @keydown.enter.prevent="inspectable && $emit('clickPlayer', participant.puuid)"
+    @keydown.space.prevent="inspectable && $emit('clickPlayer', participant.puuid)"
   >
     <div class="pr-champ">
       <ChampionIcon
@@ -92,6 +97,7 @@ import { computed } from 'vue';
 import type { Participant, ParticipantHighlight } from '@lol-assistant/shared';
 import { calculateKDA, formatNumber } from '@lol-assistant/shared';
 import { ChampionIcon } from '@/components/common';
+import { canInspectPlayer } from '@/stores/summoner-drawer';
 
 const props = defineProps<{
   participant: Participant;
@@ -101,6 +107,8 @@ const props = defineProps<{
   showLane?: boolean;
   highlights?: ParticipantHighlight[];
 }>();
+
+const inspectable = computed(() => canInspectPlayer(props.participant.puuid));
 
 function statText(value: number | undefined): string {
   return value === undefined ? '—' : formatNumber(value);
@@ -173,11 +181,14 @@ function onItemImgError(event: Event) {
   min-width: var(--participant-min-width, 820px);
   align-items: center;
   padding: var(--space-2) var(--space-4);
-  cursor: pointer;
   transition: background var(--transition-fast);
 }
 
-.participant-row:hover {
+.participant-row.inspectable {
+  cursor: pointer;
+}
+
+.participant-row.inspectable:hover {
   background-color: var(--color-bg-hover);
 }
 
