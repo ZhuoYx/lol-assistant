@@ -73,7 +73,7 @@
           <button
             class="summary"
             :aria-expanded="selected === comp.id"
-            @click="toggle(comp.id, $event)"
+            @click="toggle(comp.id)"
           >
             <span class="name">
               <b v-if="comp.tier" class="tier" :data-tier="comp.tier">{{ comp.tier }}</b>
@@ -319,12 +319,8 @@ const visibleComps = computed(() =>
 const visibleRows = computed(() =>
   rows.value.slice((page.value - 1) * pageSize, page.value * pageSize),
 );
-function toggle(id: string, event: MouseEvent) {
+function toggle(id: string) {
   selected.value = selected.value === id ? '' : id;
-  if (selected.value) {
-    const button = event.currentTarget as HTMLElement;
-    requestAnimationFrame(() => button.scrollIntoView({ block: 'start' }));
-  }
 }
 function turn(diff: number) {
   page.value += diff;
@@ -469,7 +465,6 @@ article.selected {
   grid-template-columns: minmax(168px, 1fr) minmax(245px, 2.1fr) auto 16px;
   padding: 17px;
   gap: 16px;
-  scroll-margin-top: 12px;
 }
 .summary:hover,
 .entry:hover {
