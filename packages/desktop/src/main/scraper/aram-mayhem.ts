@@ -11,12 +11,13 @@ import {
   type MayhemChampionRecommendations,
   type MayhemEquipmentCategory,
   type MayhemEquipmentGroup,
+  type MayhemEquipmentOption,
   type MayhemItemRecommendation,
 } from '@lol-assistant/shared';
 
 const ORIGIN = 'https://arammayhem.com';
 const TTL = 6 * 60 * 60 * 1000;
-const CACHE_SCHEMA = 1;
+const CACHE_SCHEMA = 2;
 interface Catalog {
   rows: { championId: string; slug: string }[];
   meta?: { patch?: string; statsDate?: string };
@@ -69,6 +70,20 @@ function parseMayhemItem(link: HTMLElement): MayhemItemRecommendation | undefine
   }
 }
 
+function parseEquipmentOptions(rows: HTMLElement[]): MayhemEquipmentOption[] {
+  const options: MayhemEquipmentOption[] = [];
+  for (const row of rows) {
+    const items = row.querySelectorAll('a[href]').map(parseMayhemItem);
+    if (!items.length || !items.every((item) => item !== undefined)) continue;
+    options.push({
+      items,
+      pickRate: percentage(row.text, '登场率'),
+      winRate: percentage(row.text, '胜率'),
+    });
+  }
+  return options;
+}
+
 function parseMayhemEquipment(root: HTMLElement): MayhemEquipmentGroup[] {
   const marker = root.querySelector('#mayhem-build');
   if (!marker?.parentNode) return [];
@@ -80,25 +95,26 @@ function parseMayhemEquipment(root: HTMLElement): MayhemEquipmentGroup[] {
     其他成装: 'situational',
   };
   const groups: MayhemEquipmentGroup[] = [];
-  // 装备区块紧跟出装标题，遇到下一个带 ID 的区块时停止，排除历史快照。
+  // 出装区内也有带 ID 的路线、加点等区块，只在进入搭档或历史等后续区域时停止。
   for (const section of siblings.slice(siblings.indexOf(marker) + 1)) {
-    if (section.id) break;
+    if (['best-partners', 'stats-history', 'explore-more'].includes(section.id)) break;
     if (section.tagName !== 'SECTION') continue;
-    const label = section.children[0]?.text.trim();
-    const category = label ? categories[label] : undefined;
-    if (!category || groups.some((group) => group.category === category)) continue;
-    const group: MayhemEquipmentGroup = { category, options: [] };
-    for (const row of section.children[1]?.children ?? []) {
-      const links = row.querySelectorAll('a[href]');
-      const items = links.map(parseMayhemItem);
-      if (!items.length || items.some((item) => !item)) continue;
-      group.options.push({
-        items: items as MayhemItemRecommendation[],
-        pickRate: percentage(row.text, '登场率'),
-        winRate: percentage(row.text, '胜率'),
-      });
+    if (section.id === 'ways-to-build') {
+      for (const way of section.querySelectorAll('[data-build-way]')) {
+        const buildStyle = way.querySelector('h4')?.text.trim();
+        const options = parseEquipmentOptions(way.children).filter((row) => row.items.length === 6);
+        if (options.length) groups.push({ category: 'final', buildStyle, options });
+      }
+      continue;
     }
-    if (group.options.length) groups.push(group);
+    const [heading, rows] = section.children;
+    if (!heading || !rows) continue;
+    const note = heading.querySelector('[data-older-numbers]')?.text.trim();
+    const label = heading.text.replace(note ?? '', '').trim();
+    const category = categories[label];
+    if (!category || groups.some((group) => group.category === category)) continue;
+    const options = parseEquipmentOptions(rows.children);
+    if (options.length) groups.push({ category, note, options });
   }
   return groups;
 }
@@ -217,12 +233,15 @@ export class AramMayhemProvider {
   private requests = new Map<number, Promise<MayhemChampionRecommendations>>();
   private catalogRequest?: Promise<Catalog>;
 
-  private async read<T>(name: string): Promise<{ data: T; savedAt: number } | undefined> {
+  private async read<T>(
+    name: string,
+  ): Promise<{ data: T; savedAt: number; schema: number } | undefined> {
     try {
       const result = JSON.parse(
         await fs.readFile(path.join(this.directory, name + '.json'), 'utf8'),
       );
-      return result.schema === CACHE_SCHEMA ? result : undefined;
+      // v1 的英雄列表仍可用，英雄详情只在离线时回退，避免复用解析失败的空装备列表。
+      return result.schema === CACHE_SCHEMA || result.schema === 1 ? result : undefined;
     } catch {
       return undefined;
     }
@@ -270,7 +289,7 @@ export class AramMayhemProvider {
       const cached = await this.read<MayhemChampionRecommendations>(`hero-${championId}`);
       if (
         !refresh &&
-        cached &&
+        cached?.schema === CACHE_SCHEMA &&
         Array.isArray(cached.data.equipmentGroups) &&
         Date.now() - cached.savedAt < TTL
       )

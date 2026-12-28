@@ -14,7 +14,7 @@ export interface MayhemAugmentRecommendation {
   overallRank?: number;
 }
 
-export type MayhemEquipmentCategory = 'starting' | 'boots' | 'core' | 'situational';
+export type MayhemEquipmentCategory = 'starting' | 'boots' | 'core' | 'situational' | 'final';
 
 export interface MayhemItemRecommendation {
   slug: string;
@@ -31,6 +31,10 @@ export interface MayhemEquipmentOption {
 
 export interface MayhemEquipmentGroup {
   category: MayhemEquipmentCategory;
+  /** 成装搭配的流派，如坦克、AP、AD。 */
+  buildStyle?: string;
+  /** 来源对该分类的时效说明。 */
+  note?: string;
   options: MayhemEquipmentOption[];
 }
 

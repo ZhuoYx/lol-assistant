@@ -1103,6 +1103,40 @@ test('Mayhem equipment keeps item combinations and hero rates separate from hist
   assert.equal(withoutAugments.equipmentGroups.length, 4);
 });
 
+test('Mayhem reads six-item builds and dated groups past the new build and skill sections', () => {
+  const { parseMayhemChampion } = mayhemModule('unused');
+  const item = (slug) => `<a href="/zh-cn/items/${slug}/" title="${slug}"></a>`;
+  const row = (slugs) => `<div><div>${slugs.map(item).join('')}</div><div>登场率 2.41%胜率 47.51%</div></div>`;
+  const group = (title, slugs) => `<section><div>${title}</div><div>${row(slugs)}</div></section>`;
+  const tank = ['unending_despair', 'thornmail', 'warmogs_armor', 'heartsteel', 'mercurys_treads', 'jaksho'];
+  const note = '旧数据：至少自 2026-08-30 起未变动。';
+  const equipment = `
+    <section id="mayhem-build"><h2>海克斯大乱斗出装与强化符文</h2></section>
+    <section id="ways-to-build"><h3>出装路线</h3>
+      <div data-build-way="tank"><h4>坦克</h4>${row(tank)}${row(tank.slice(1))}</div>
+      <div data-build-way="ap"><h4>AP</h4>${row(['rabadons_deathcap', ...tank.slice(1)])}</div>
+    </section>
+    <script type="module"></script>
+    <section id="skill-order"><h3>技能主升顺序</h3><div>${row(['irrelevant'])}</div></section>
+    ${group('出门装', ['giants_belt', 'ruby_crystal'])}
+    ${group('鞋子', ['mercurys_treads'])}
+    ${group('核心出装<p data-older-numbers>' + note + '</p>', ['heartsteel', 'warmogs_armor'])}
+    <section id="stats-history"></section>
+    ${group('其他成装', ['historical_item'])}`;
+  const html = mayhemPage.replaceAll('/yasuo/', '/leona/').replace('</body>', equipment + '</body>');
+  const { equipmentGroups } = parseMayhemChampion(html, 89, 'https://arammayhem.com/zh-cn/build/leona/');
+  assert.deepEqual(equipmentGroups.map(g => g.category), ['final', 'final', 'starting', 'boots', 'core']);
+  const [first, second, starting, , core] = equipmentGroups;
+  assert.equal(first.buildStyle, '坦克');
+  assert.equal(second.buildStyle, 'AP');
+  assert.equal(first.options.length, 1);
+  assert.deepEqual(first.options[0].items.map(i => i.slug), tank);
+  assert.equal(first.options[0].pickRate, 2.41);
+  assert.equal(first.options[0].winRate, 47.51);
+  assert.equal(starting.note, undefined);
+  assert.equal(core.note, note);
+});
+
 test('Mayhem requests share downloads, persist caches and mark old data when refresh fails', async () => {
   const fs=require('node:fs/promises');const path=require('node:path');const base=resolve(root,'../../specs');await fs.mkdir(base,{recursive:true});
   const directory=await fs.mkdtemp(join(base,'test-mayhem-'));
@@ -1126,6 +1160,18 @@ test('Mayhem requests share downloads, persist caches and mark old data when ref
     upgraded.http = { get: async () => { refreshes++; return { data: mayhemPage }; } };
     assert.deepEqual((await upgraded.getChampion(157)).equipmentGroups, []);
     assert.equal(refreshes, 1);
+    // 旧版解析器会把空数组作为成功结果缓存六小时，升级后应立刻重试一次。
+    oldCache.schema = 1;
+    oldCache.data.equipmentGroups = [];
+    await fs.writeFile(cacheFile, JSON.stringify(oldCache));
+    assert.equal((await restarted.getChampion(157)).stale, true);
+    const current = mayhemPage.replace('</body>', `
+      <section id="mayhem-build"></section><section id="skill-order"></section>
+      <section><div>鞋子</div><div><div><a href="/zh-cn/items/boots/">鞋子</a></div></div></section></body>`);
+    upgraded.http = { get: async () => { refreshes++; return { data: current }; } };
+    assert.equal((await upgraded.getChampion(157)).equipmentGroups[0].category, 'boots');
+    assert.equal((await upgraded.getChampion(157)).stale, false);
+    assert.equal(refreshes, 2);
     await assert.rejects(restarted.getChampion(99),/暂时无法获取/);await assert.rejects(restarted.getChampion(-1),/有效英雄/);
   } finally {assert.ok(directory.startsWith(base+path.sep+'test-mayhem-'));await fs.rm(directory,{recursive:true,force:true});}
 });

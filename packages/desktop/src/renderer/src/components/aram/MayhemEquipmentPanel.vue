@@ -1,18 +1,20 @@
 <template>
   <div class="equipment-panel">
     <p v-if="!groups.length" class="equipment-empty" role="status">
-      来源暂未提供这个英雄的装备推荐，可打开来源页查看。
+      暂未获取到装备推荐，请刷新或查看来源页。
     </p>
     <div v-else class="equipment-grid">
       <section
         v-for="group in groups"
-        :key="group.category"
+        :key="group.category + (group.buildStyle ?? '')"
         class="equipment-group glass-surface"
         :class="group.category"
-        :aria-label="labels[group.category]"
+        :aria-label="groupTitle(group)"
       >
         <header class="equipment-heading">
-          <h3>{{ labels[group.category] }}</h3>
+          <h3>{{ groupTitle(group) }}</h3>
+          <p v-if="group.category === 'final'">按对局结束时的装备统计，与购买顺序无关。</p>
+          <p v-else-if="group.note">{{ group.note }}</p>
           <span>{{ group.options.length }} 种方案</span>
         </header>
         <div
@@ -22,7 +24,9 @@
         >
           <div class="item-chain">
             <template v-for="(item, index) in option.items" :key="index">
-              <span v-if="index" class="item-arrow" aria-hidden="true">›</span>
+              <span v-if="index && group.category !== 'final'" class="item-arrow" aria-hidden="true"
+                >›</span
+              >
               <a
                 class="item-link"
                 :href="item.sourceUrl"
@@ -88,11 +92,17 @@ watch(
   () => failedIcons.value.clear(),
 );
 const labels: Record<MayhemEquipmentCategory, string> = {
+  final: '成装搭配',
   starting: '出门装',
   boots: '鞋子',
   core: '核心出装',
   situational: '其他成装',
 };
+
+function groupTitle(group: MayhemEquipmentGroup): string {
+  const label = labels[group.category];
+  return group.buildStyle ? `${label} · ${group.buildStyle}` : label;
+}
 
 function formatRate(value: number | undefined): string {
   return value === undefined ? '—' : value.toFixed(2) + '%';
@@ -114,6 +124,11 @@ function formatRate(value: number | undefined): string {
   border: 1px solid var(--color-border);
   border-radius: 12px;
 }
+.equipment-group.final {
+  grid-column: 1 / -1;
+  order: -2;
+  container: final-build / inline-size;
+}
 .equipment-group.core {
   grid-column: 1 / -1;
   order: -1;
@@ -124,9 +139,8 @@ function formatRate(value: number | undefined): string {
 .equipment-heading {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px 12px;
   padding: 13px 16px;
   border-bottom: 1px solid var(--color-divider);
 }
@@ -135,9 +149,13 @@ function formatRate(value: number | undefined): string {
   font-size: 14px;
   font-weight: 650;
 }
+.equipment-heading p,
 .equipment-heading > span {
   color: var(--color-text-secondary);
   font-size: 11px;
+}
+.equipment-heading > span {
+  margin-left: auto;
 }
 .equipment-option {
   display: flex;
@@ -166,6 +184,20 @@ function formatRate(value: number | undefined): string {
   color: var(--color-text-primary);
   text-decoration: none;
   border-radius: 8px;
+}
+.final .item-chain {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  flex: 1 1 390px;
+  max-width: 540px;
+}
+.final .item-link {
+  width: 100%;
+}
+@container final-build (max-width: 410px) {
+  .final .item-chain {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 .item-link:hover,
 .item-link:focus-visible {
